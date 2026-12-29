@@ -1,0 +1,28 @@
+# Build outputs
+bin/
+obj/
+dist/
+*.dll
+*.exe
+*.pdb
+*.bin
+*.rom
+*.ROM
+*.BIN
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+Desktop.ini
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local dumps / logs
+*.log
+log.txt
+userConfig.json

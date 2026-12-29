@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>FanControl.LenovoO4M</AssemblyName>
+    <RootNamespace>FanControl.LenovoO4M</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <FanControlDir Condition="'$(FanControlDir)' == ''">C:\Program Files (x86)\FanControl</FanControlDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="FanControl.Plugins">
+      <HintPath>$(FanControlDir)\FanControl.Plugins.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Optional: place signed LpcIO.bin in libs/ to embed it directly into the DLL -->
+  <ItemGroup Condition="Exists('libs\LpcIO.bin')">
+    <EmbeddedResource Include="libs\LpcIO.bin" LogicalName="LpcIO.bin" />
+  </ItemGroup>
+
+</Project>
