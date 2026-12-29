@@ -70,7 +70,10 @@ Native **FanControl** plugin for **Lenovo Legion T5-26AMR5** (拯救者 刃7000P
 - **互斥锁**：所有硬件访问均持有 `Global\Access_ISABUS.HTP.Method` 命名互斥锁，避免与 HWiNFO / LibreHardwareMonitor 冲突。
 - **先写占空比、再开手动位**：避免先置位导致瞬间掉到 0 档。
 - **唤醒自动恢复**：若睡眠/唤醒后 EC 将 `PMC2[0x30]` 清零，下次 `Update()` 会自动重申当前手动档位。
-- **退出自动交还**：关闭 FanControl 或重置卡片时，自动清除 `PMC2[0x30]` 对应位并清零占空比寄存器，交回原厂 EC 自动温控。
+- **退出与关机防飙速**：
+  - 正常退出 / 刷新 / 服务与主面板切换时，`CPU`（`bit 0`）和 `Rear`（`bit 1`）交回原厂 EC 自动控温以保障散热安全；`Top + Front`（`bit 2`）保持在 `10%~15%` 静音档，避免触发 EC 闭环积分器饱和导致的 `PWM3`（~2,800 RPM）瞬间拉满。
+  - 系统关机 / 重启时（`SM_SHUTTINGDOWN`），3 路均保持 `10%` 静音直到断电复位（下次开机 EC 会自动恢复 `mask=0x00`）；若想在 Windows 下把 `Top + Front` 也恢复为原厂自动，断电重启一次（不启动 FanControl 服务）即可。
+  - 详见 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) 中的积分饱和分析。
 - **BIOS 阶段说明**：本插件仅在 Windows 启动且 FanControl 运行后生效，不会修改 BIOS 或 EC 固件；如需了解底层细节，请参阅 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)。
 
 ---

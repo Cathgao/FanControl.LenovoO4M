@@ -61,6 +61,34 @@ Standard monitoring tools only read `Tach1~3` and miss the extended Lenovo DSDT 
 | `FAN2` | `0x1A` | `0x02` | Rear | `667` → `2,732 RPM` at `60%` (`PWM2=176/255`) |
 | `FAN3` | `0x1B` | `0x04` | Top 1, Top 2, Front 1, Front 2 | Top `~720` → `~1,335 RPM`; Front `~1,145` → `~2,605 RPM` at `60%` (`PWM3=176/255`) |
 
+## EC Closed-Loop RPM Integrator Windup (`0x9077` / `0x9078` / `0x9079`)
+
+The EC firmware does **not** drive `PWM1/2/3` via a simple open-loop temperature-to-duty table. Instead, it runs a closed-loop RPM integrator loop (`O4MCT1FA.BIN @ 0x4267..0x435A`):
+
+- `0x9077` = `FAN1` (CPU) auto duty accumulator (`0..100`)
+- `0x9078` = `FAN2` (Rear) auto duty accumulator (`0..100`)
+- `0x9079` = `FAN3` (Top + Front) auto duty accumulator (`0..100`)
+
+On each loop tick:
+- If `actual_rpm < target_rpm`, the accumulator increments by `+1` up to `100` (`0x64`).
+- If `actual_rpm > target_rpm`, the accumulator decrements by `-1` down to `0`.
+
+### Why Fans Spiked on Refresh, Service Handoff, and Shutdown
+
+1. While `PMC2[0x30]` enables manual override (holding fans quieter than the EC's target RPM), the background integrator loop **keeps running** and silently winds up `0x9077` / `0x9078` / `0x9079` toward `80~100%`.
+2. In `FanControl`, clicking **Refresh**, opening the GUI (which stops `FanControl.Service`), stopping the service, or shutting down Windows invokes `Reset()` on each control sensor **before** calling `Close()`.
+3. Clearing `PMC2[0x30]` immediately releases the hardware PWM output back to the saturated accumulator — e.g. live measurements showed `FAN3` (`PWM3`, `0x73`) jumping from `79/255` (`978 RPM`) straight to `194~225/255` (`2,436~2,884 RPM`) within 1–2 seconds and only stepping back down slowly by `-1` per tick.
+4. During OS shutdown, the motherboard powers off before the integrator can unwind, so fans roar until power is cut.
+
+### Why the Plugin Holds Quiet Duty Instead of Clearing `0x9079`
+
+- Neither `PMC1` (`0x9600..0x96FF`) nor `PMC2` (`0x9500..0x95FF`) exposes `0x9077` / `0x9078` / `0x9079`, and their command dispatch tables contain no "reset integrator" command (other opcodes jump to stub `RET` handlers).
+- Therefore, `IT8638EHardware.cs` mitigates windup safely via `PMC2`:
+  - **OS shutdown / reboot** (`Environment.HasShutdownStarted || GetSystemMetrics(SM_SHUTTINGDOWN) != 0`): all 3 channels are held at `10%` (`mask = 0x07`) until power cuts / resets (the EC resets `PMC2[0x30]` to `0x00` automatically on the next boot). Late `Set()` calls during shutdown are ignored.
+  - **Normal refresh / service↔GUI handoff / exit**: `CPU` (`bit 0`) and `Rear` (`bit 1`) return to EC AUTO for thermal safety; `FAN3` (`bit 2`, Top + Front case fans) stays held at a quiet manual duty clamped to `10%~15%` to prevent the `PWM3` spike.
+
+> Note: `FanControl.Service` also reloads plugins during shutdown if `ADLX` fails while tearing down (`Control 1 - GPU`). Disabling unused `AMD ADLX` in FanControl settings avoids unnecessary shutdown reloads.
+
 ## Note on BIOS / UEFI Stage
 
 - Official BIOS `O4MKT2EA` contains hidden `CbsSetupDxeSSP` (`AmdSetup` `0x0182..0x018C`) and `AmdPbsSetupDxe` (`AMD_PBS_SETUP` `0x000E`) fan forms, plus `Setup` `0x0010` (`Intelligent Cooling`).
