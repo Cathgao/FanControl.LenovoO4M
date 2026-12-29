@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using FanControl.Plugins;
 
@@ -31,6 +32,24 @@ namespace FanControl.LenovoO4M
         private const byte Pmc2RegFan3Duty = 0x1B; // Top + Front
         private const byte Pmc2RegManualMask = 0x30; // bit0=FAN1, bit1=FAN2, bit2=FAN3
         private const byte Pmc2ManagedBits = 0x07;
+        // Safe quiet duty used during OS shutdown/reboot so EC's internal auto curve
+        // (which can wind up PWM3 to ~190-225/255 while manual mode is active) cannot spike fans to full speed.
+        private const byte ShutdownQuietDuty = 10;
+        // Max quiet hold duty for FAN3 (Top + Front case fans) on Reset/Close/Refresh so releasing bit 2
+        // does not trigger the EC's ~190-225/255 (~2,800 RPM) auto curve spike when TMPIN4 >= ~39 C.
+        private const byte CaseHoldMaxDuty = 15;
+        private const byte Pmc2BitCaseFan = 0x04;
+        private const byte Pmc2CpuRearBits = 0x03;
+        private const int SM_SHUTTINGDOWN = 0x2000;
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        private static bool IsOsShuttingDown()
+        {
+            if (Environment.HasShutdownStarted) return true;
+            try { return GetSystemMetrics(SM_SHUTTINGDOWN) != 0; } catch { return false; }
+        }
 
         private readonly object _sync = new object();
         private readonly IPluginLogger _logger;
@@ -43,12 +62,20 @@ namespace FanControl.LenovoO4M
 
         // Cached active manual targets so we can re-assert them after sleep/wake
         private readonly int?[] _manualDuty = new int?[3];
+        private readonly int[] _lastLoggedHighDuty = new int[3];
+        private volatile bool _closing;
+        private bool _processExitHooked;
 
         public bool IsReady { get { return _ready; } }
 
         public IT8638EHardware(IPluginLogger logger)
         {
             _logger = logger;
+        }
+
+        private void OnProcessExit(object sender, EventArgs e)
+        {
+            try { Dispose(); } catch { }
         }
 
         private void Log(string msg)
@@ -310,6 +337,12 @@ namespace FanControl.LenovoO4M
                     }
 
                     _ready = true;
+                    _closing = false;
+                    if (!_processExitHooked)
+                    {
+                        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+                        _processExitHooked = true;
+                    }
                     Log(string.Format(
                         "Initialized IT8638E: HWM1=0x{0:X4}/0x{1:X4}, PMC2=0x{2:X4}/0x{3:X4}, initial mask=0x{4:X2}",
                         _hwmIdxPort, _hwmDatPort, _pmc2DatPort, _pmc2CmdPort, curMask));
@@ -394,8 +427,21 @@ namespace FanControl.LenovoO4M
 
             lock (_sync)
             {
+                if (_closing) return;
+                if (IsOsShuttingDown())
+                {
+                    _closing = true;
+                    ApplyShutdownQuietUnlocked(Pmc2ManagedBits);
+                    return;
+                }
                 _manualDuty[channelIndex] = dutyPercent;
                 if (!_ready) return;
+
+                if (dutyPercent >= 90 && _lastLoggedHighDuty[channelIndex] < 90)
+                {
+                    Log(string.Format("High duty requested: ch={0} duty={1}%", channelIndex, dutyPercent));
+                }
+                _lastLoggedHighDuty[channelIndex] = dutyPercent;
 
                 Mutex mtx;
                 if (!AcquireMutex(out mtx)) return;
@@ -431,6 +477,14 @@ namespace FanControl.LenovoO4M
 
             lock (_sync)
             {
+                if (IsOsShuttingDown())
+                {
+                    _closing = true;
+                    ApplyShutdownQuietUnlocked(1 << channelIndex);
+                    return;
+                }
+
+                int? prevDuty = _manualDuty[channelIndex];
                 _manualDuty[channelIndex] = null;
                 if (!_ready) return;
 
@@ -438,13 +492,29 @@ namespace FanControl.LenovoO4M
                 if (!AcquireMutex(out mtx)) return;
                 try
                 {
+                    if (channelIndex == 2)
+                    {
+                        // Hold FAN3 (Top + Front case fans) at a quiet manual duty instead of
+                        // clearing bit 2, which triggers EC PWM3 spike (~190-225/255).
+                        byte hold = CalcCaseHoldDuty(prevDuty);
+                        if (TryPmc2WriteUnlocked(Pmc2RegFan3Duty, hold))
+                        {
+                            byte mask;
+                            if (TryPmc2ReadUnlocked(Pmc2RegManualMask, out mask) && (mask & Pmc2BitCaseFan) == 0)
+                            {
+                                TryPmc2WriteUnlocked(Pmc2RegManualMask, (byte)(mask | Pmc2BitCaseFan));
+                            }
+                        }
+                        return;
+                    }
+
                     byte reg = (byte)(Pmc2RegFan1Duty + channelIndex);
                     byte bit = (byte)(1 << channelIndex);
 
-                    byte mask;
-                    if (TryPmc2ReadUnlocked(Pmc2RegManualMask, out mask))
+                    byte curMask;
+                    if (TryPmc2ReadUnlocked(Pmc2RegManualMask, out curMask))
                     {
-                        TryPmc2WriteUnlocked(Pmc2RegManualMask, (byte)(mask & ~bit));
+                        TryPmc2WriteUnlocked(Pmc2RegManualMask, (byte)(curMask & ~bit));
                     }
                     TryPmc2WriteUnlocked(reg, 0);
                 }
@@ -456,6 +526,53 @@ namespace FanControl.LenovoO4M
                 {
                     ReleaseMutexSafe(mtx);
                 }
+            }
+        }
+
+        private static byte CalcCaseHoldDuty(int? lastDuty)
+        {
+            if (!lastDuty.HasValue) return CaseHoldMaxDuty;
+            int v = lastDuty.Value;
+            if (v < ShutdownQuietDuty) return ShutdownQuietDuty;
+            if (v > CaseHoldMaxDuty) return CaseHoldMaxDuty;
+            return (byte)v;
+        }
+
+        private void ApplyShutdownQuietUnlocked(int channelMask)
+        {
+            if (!_ready || _handle == IntPtr.Zero) return;
+
+            Mutex mtx;
+            if (!AcquireMutex(out mtx))
+            {
+                Log("Shutdown quiet FAILED: could not acquire ISA mutex.");
+                return;
+            }
+            try
+            {
+                byte mask = 0;
+                TryPmc2ReadUnlocked(Pmc2RegManualMask, out mask);
+                for (int ch = 0; ch < 3; ch++)
+                {
+                    if ((channelMask & (1 << ch)) != 0)
+                    {
+                        _manualDuty[ch] = ShutdownQuietDuty;
+                        TryPmc2WriteUnlocked((byte)(Pmc2RegFan1Duty + ch), ShutdownQuietDuty);
+                    }
+                }
+                byte newMask = (byte)(mask | (channelMask & Pmc2ManagedBits));
+                TryPmc2WriteUnlocked(Pmc2RegManualMask, newMask);
+                Log(string.Format(
+                    "OS shutdown detected: held quiet manual duty ({0}%) mask=0x{1:X2}",
+                    ShutdownQuietDuty, newMask));
+            }
+            catch (Exception ex)
+            {
+                Log("Shutdown quiet error: " + ex.Message);
+            }
+            finally
+            {
+                ReleaseMutexSafe(mtx);
             }
         }
 
@@ -531,35 +648,102 @@ namespace FanControl.LenovoO4M
 
         private void CloseInternal(bool restoreAuto)
         {
+            _closing = true;
+            bool shuttingDown = IsOsShuttingDown();
+
             if (restoreAuto && _handle != IntPtr.Zero && _ready)
             {
-                Mutex mtx;
-                if (AcquireMutex(out mtx))
+                if (shuttingDown)
                 {
-                    try
+                    // Keep EC in manual quiet mode until motherboard powers off / resets
+                    ApplyShutdownQuietUnlocked(Pmc2ManagedBits);
+                }
+                else
+                {
+                    Mutex mtx;
+                    if (AcquireMutex(out mtx))
                     {
-                        byte mask;
-                        if (TryPmc2ReadUnlocked(Pmc2RegManualMask, out mask))
+                        try
                         {
-                            TryPmc2WriteUnlocked(Pmc2RegManualMask, (byte)(mask & ~Pmc2ManagedBits));
+                            byte beforeMask = 0xFF, afterMask = 0xFF;
+                            byte b1 = 0, b2 = 0, b3 = 0;
+                            bool readBeforeOk = TryPmc2ReadUnlocked(Pmc2RegManualMask, out beforeMask);
+                            TryPmc2ReadUnlocked(Pmc2RegFan1Duty, out b1);
+                            TryPmc2ReadUnlocked(Pmc2RegFan2Duty, out b2);
+                            TryPmc2ReadUnlocked(Pmc2RegFan3Duty, out b3);
+
+                            bool restored = false;
+                            byte caseHold = CalcCaseHoldDuty(_manualDuty[2]);
+                            for (int attempt = 0; attempt < 3; attempt++)
+                            {
+                                // Return CPU & Rear (bits 0-1) to factory EC AUTO for thermal safety;
+                                // keep FAN3 (bit 2, Top+Front case fans) at a quiet manual duty so
+                                // refresh / service handoff / exit does not trigger EC's PWM3 spike.
+                                TryPmc2WriteUnlocked(Pmc2RegFan1Duty, 0);
+                                TryPmc2WriteUnlocked(Pmc2RegFan2Duty, 0);
+                                TryPmc2WriteUnlocked(Pmc2RegFan3Duty, caseHold);
+
+                                byte curMask;
+                                byte targetMask;
+                                if (TryPmc2ReadUnlocked(Pmc2RegManualMask, out curMask))
+                                {
+                                    targetMask = (byte)((curMask & ~Pmc2CpuRearBits) | Pmc2BitCaseFan);
+                                }
+                                else
+                                {
+                                    targetMask = Pmc2BitCaseFan;
+                                }
+                                TryPmc2WriteUnlocked(Pmc2RegManualMask, targetMask);
+
+                                Thread.Sleep(10);
+                                if (TryPmc2ReadUnlocked(Pmc2RegManualMask, out afterMask) &&
+                                    (afterMask & Pmc2CpuRearBits) == 0 &&
+                                    (afterMask & Pmc2BitCaseFan) != 0)
+                                {
+                                    restored = true;
+                                    break;
+                                }
+                            }
+
+                            byte p1 = HwmReadUnlocked(0x63);
+                            byte p2 = HwmReadUnlocked(0x6B);
+                            byte p3 = HwmReadUnlocked(0x73);
+                            Log(string.Format(
+                                "Restore (CPU/Rear AUTO, Case hold {0}%) {1}: mask {2}->0x{3:X2}, duty=({4},{5},{6}), PWM=({7},{8},{9})",
+                                caseHold,
+                                restored ? "OK" : "FAILED",
+                                readBeforeOk ? string.Format("0x{0:X2}", beforeMask) : "?",
+                                afterMask, b1, b2, b3, p1, p2, p3));
                         }
-                        TryPmc2WriteUnlocked(Pmc2RegFan1Duty, 0);
-                        TryPmc2WriteUnlocked(Pmc2RegFan2Duty, 0);
-                        TryPmc2WriteUnlocked(Pmc2RegFan3Duty, 0);
-                        Log("Restored EC fan control to factory AUTO mode.");
+                        catch (Exception ex)
+                        {
+                            Log("Restore AUTO error: " + ex.Message);
+                        }
+                        finally
+                        {
+                            ReleaseMutexSafe(mtx);
+                        }
                     }
-                    catch { }
-                    finally
+                    else
                     {
-                        ReleaseMutexSafe(mtx);
+                        Log("Restore AUTO FAILED: could not acquire ISA mutex.");
                     }
                 }
+            }
+
+            if (_processExitHooked)
+            {
+                try { AppDomain.CurrentDomain.ProcessExit -= OnProcessExit; } catch { }
+                _processExitHooked = false;
             }
 
             _ready = false;
             _manualDuty[0] = null;
             _manualDuty[1] = null;
             _manualDuty[2] = null;
+            _lastLoggedHighDuty[0] = 0;
+            _lastLoggedHighDuty[1] = 0;
+            _lastLoggedHighDuty[2] = 0;
 
             if (_handle != IntPtr.Zero)
             {
