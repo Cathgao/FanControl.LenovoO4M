@@ -2,13 +2,33 @@
 bin/
 obj/
 dist/
+build/
+uefi/build/
 *.dll
 *.exe
+*.EXE
 *.pdb
 *.bin
+*.BIN
 *.rom
 *.ROM
-*.BIN
+*.efi
+*.EFI
+*.img
+*.sys
+*.SYS
+
+# Proprietary firmware, backups, datasheets & third-party tools (do NOT commit)
+O4MJY2EUSA/
+origin_backup/
+libs/
+SNANDer/
+编程器/
+docs/refs/
+*.pdf
+*.PDF
+BIOSROM.jpg
+ECROM.jpg
 
 # IDE / OS
 .vs/
