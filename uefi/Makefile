@@ -6,17 +6,17 @@ BUILD   := build
 EFI     := $(BUILD)/BOOTX64.EFI
 ESP     := $(BUILD)/esp.img
 
-ASSETS  := $(BUILD)/oem_assets.h
+FONT_H  := $(BUILD)/ui_font.h
 
 .PHONY: all clean test-c
 
 all: $(EFI)
 
-$(ASSETS): ../tools/gen_oem_theme.py
+$(FONT_H): ../tools/gen_ui_font.py
 	mkdir -p $(BUILD)
-	python3 ../tools/gen_oem_theme.py
+	python3 ../tools/gen_ui_font.py
 
-$(EFI): o4mf_gop_app.c o4mf_protocol.h $(ASSETS)
+$(EFI): o4mf_gop_app.c o4mf_protocol.h $(FONT_H)
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ o4mf_gop_app.c
 
