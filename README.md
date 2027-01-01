@@ -3,11 +3,11 @@
 > **非官方声明 / Disclaimer**：本项目为社区开发的非官方插件，与联想（Lenovo）及其关联公司没有任何隶属、授权或背书关系；文中提及的 “Lenovo”、“Legion” 等名称仅用于说明硬件兼容性，商标归各自权利人所有。  
 > *Unofficial community plugin. Not affiliated with, authorized by, or endorsed by Lenovo. Product names and trademarks belong to their respective owners.*
 
-Native **FanControl** plugin for **Lenovo Legion T5-26AMR5** (拯救者 刃7000P-26AMR, model `90RC`, motherboard `3716`, `ITE IT8638E`, BIOS `O4MKT2EA` / EC `O4MCT1FA`).
+Native **FanControl** plugin for **Lenovo Legion T5-26AMR5** (拯救者 刃7000P-26AMR, model `90RC`, motherboard `3716`, `ITE IT8638E`, BIOS `O4MKT2EA` / EC 实机 `O4MCT1DA`，官方包另含 `O4MCT1FA`).
 
 无需修改 BIOS、无需刷写 EC、无需外接风扇控制器，通过 **PawnIO** + 主板 EC 原生 `PMC2` 手动接管开关，实现**零拔河、零回弹、全机箱 6 颗风扇转速读取 + 3 路独立自定义曲线控制**。
 
-如需在 BIOS 中设置风扇曲线，请参阅 [UEFI 自定义风扇曲线](docs/O4MF_INLINE.md)。该方案适用于 `O4MKT2EA` 和支持 O4MF 协议的 EC，保留原厂性能模式下拉框，可在“智能散热”页直接打开编辑器。仅使用 Windows 插件时无需修改固件。
+[主 BIOS 使用指南](docs/O4MF_BIOS.md) 介绍 O4MKT2EA V9 的智能散热、SB 时钟调制、中文 AMD 超频菜单和十进制内存时序。风扇编辑器需要支持 O4MF 协议的 EC。只使用 Windows 插件无需修改固件。
 
 ---
 
@@ -55,7 +55,7 @@ Native **FanControl** plugin for **Lenovo Legion T5-26AMR5** (拯救者 刃7000P
 .\build.ps1 -EmbedLpcIo -Install
 
 # 若 FanControl 不在默认路径：
-.\build.ps1 -FanControlDir "D:\Tools\FanControl" -EmbedLpcIo -Install
+.\build.ps1 -FanControlDir (Read-Host "FanControl 安装目录") -EmbedLpcIo -Install
 ```
 
 安装完成后：

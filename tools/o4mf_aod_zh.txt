@@ -1,0 +1,273 @@
+# O4MKT2EA AodSetupDxe. Hex string ID, Chinese, optional compact English help.
+001 简体中文
+002 AMD 超频
+003 AMD 超频设置
+004 AMD 超频须知
+006 手动
+007 开启
+008 关闭
+009 自动
+00A 高级
+00B 主板
+00C 警告！超出原厂限制运行 AMD 处理器（包括超频或降压）可能损坏硬件，减少使用年限，并导致系统出错，数据损坏或丢失，严重时系统会完全失效。对这类损坏，AMD 不保修，也没有相关支持或服务。整机厂商也可能不保修。
+00D 不同意
+00E 同意
+00F CPU 手动超频
+010 手动指定核心频率和电压将关闭自动加速和原厂频率限制。空闲核心可节能。|Overrides stock limits and disables Precision Boost. Idle power saving remains active.
+011 CPU 核心频率 (MHz)
+012 配合手动核心电压使用。0 表示不指定频率。|Pair with manual voltage. 0 = no override.
+013 CPU 核心电压 (mV)
+014 配合手动核心频率使用。0 表示不指定电压。|Pair with manual frequency. 0 = no override.
+015 CPU 核心数控制
+016 设置启用的核心数和多线程模式。|Active cores and SMT.
+017 同意
+018 CCD 数量控制
+019 关闭部分 CCD 后，需关机再开机才能使后续更改生效。|After disabling CCDs, power cycle before changes.
+01A 2 个 CCD
+01B 3 个 CCD
+01C 4 个 CCD
+01D 6 个 CCD
+01E 1 个 CCD
+01F 核心数控制
+020 关闭部分核心后，需关机再开机才能使后续更改生效。|After disabling cores, power cycle before changes.
+02B 同步多线程 (SMT)
+02C 关闭 SMT 后不支持 S3 休眠。恢复时请选择自动并关机再开机。|S3 is unavailable without SMT. Select Auto and power cycle to restore SMT.
+02D 关闭
+02E 关闭核心位图
+02F 核显手动超频
+030 设置核显频率和电压。
+031 核显频率 (MHz)
+032 需同时指定核显电压。空闲时可节能。|Pair with GFX voltage.
+033 核显电压 (mV)
+034 需同时指定核显频率。核显使用 SoC 电源，空闲时可节能。|Pair with GFX clock. Uses SoC voltage.
+035 内存时序与总线频率 (FCLK)
+036 设置内存时序与 FCLK 分频。|Memory and fabric clocks.
+037 DDR 频率与时序
+038 设置内存频率与时序。|DDR clock and timings.
+039 内存时序设置
+03A 内存控制器设置
+03B 地址与命令总线 (CAD)
+03C 数据总线设置
+03D 内存超频
+03E 开启后可手动设置内存参数。时序按十进制显示。
+03F 内存时钟 (MCLK)
+040 DDR 数据速率 = 内存时钟 x 2。例如 1800 MHz 对应 DDR4-3600。|Memory clock. 1800 MHz = DDR4-3600.
+088 tCL
+089 读命令到数据输出的延迟。|CAS latency.
+0C2 tRCDRD
+0C3 行激活到读命令的延迟。|RAS to CAS read delay.
+0C4 tRCDWR
+0C5 行激活到写命令的延迟。|RAS to CAS write delay.
+0C6 tRP
+0C7 行预充电时间。|Row precharge.
+0C8 tRAS
+0C9 行激活到预充电的最短时间。|Active to precharge.
+0CA tRC 控制
+0CB 设置行周期。
+0CC tRC
+0CD 行周期，29-135。|Row cycle, 29-135.
+0CE tRRD_S
+0CF 不同组的行激活延迟。|Activate delay across bank groups.
+0D4 tRRD_L
+0D5 同组的行激活延迟。|Activate delay within a bank group.
+0D6 tFAW 控制
+0D7 设置四次行激活的时间。
+0D8 tFAW
+0D9 四次行激活的时间，6-54 个时钟周期。|Four-activate window, 6-54.
+0DA tWTR_S
+0DB 不同组的写后读延迟。|Write to read across bank groups.
+0DE tWTR_L
+0DF 同组的写后读延迟。|Write to read within a bank group.
+0E0 tWR 控制
+0E1 设置写恢复时间。
+0E2 tWR
+0E3 写恢复时间，10-81。|Write recovery, 10-81.
+0E4 tRCPAGE 控制
+0E5 设置 tRCPAGE。
+0E6 tRCPAGE
+0E7 内存激活控制 (tMAW/MAC)，0-1023。|tMAW / MAC, 0-1023.
+0E8 tRDRDSCL 控制
+0E9 设置同组读到读的延迟。
+0EA tRDRDSCL
+0EB 同组读到读的延迟，1-15。|Read to read, 1-15.
+0EC tWRWRSCL 控制
+0ED 设置同组写到写的延迟。
+0EE tWRWRSCL
+0EF 同组写到写的延迟，1-63。|Write to write, 1-63.
+0F0 tRFC 控制
+0F1 设置刷新恢复时间。
+0F2 tRFC
+0F3 刷新恢复时间，60-990。|Refresh recovery, 60-990.
+0F4 tRFC2 控制
+0F5 设置 tRFC2。
+0F6 tRFC2
+0F7 刷新恢复时间，60-990。|Refresh recovery, 60-990.
+0F8 tRFC4 控制
+0F9 设置 tRFC4。
+0FA tRFC4
+0FB 刷新恢复时间，60-990。|Refresh recovery, 60-990.
+0FC tCWL
+0FD 写命令到数据输入的延迟。
+0FE tRTP
+0FF 读命令到预充电的延迟。
+100 tCKE
+101 CKE 高低电平的最短时间。|Minimum CKE pulse width.
+103 tRDWR
+104 读转写延迟。
+105 tWRRD
+106 写转读延迟。
+107 tWRWRSC
+108 同一片选的写转写延迟。|Write to write, same chip select.
+109 tWRWRSD
+10A 同一内存条的写转写延迟。|Write to write, same DIMM.
+10B tWRWRDD
+10C 不同内存条的写转写延迟。|Write to write, different DIMM.
+10D tRDRDSC
+10E 同一片选的读转读延迟。|Read to read, same chip select.
+10F tRDRDSD
+110 同一内存条的读转读延迟。|Read to read, same DIMM.
+111 tRDRDDD
+112 不同内存条的读转读延迟。|Read to read, different DIMM.
+113 处理器端接电阻 (ProcODT)
+114 设置处理器端的 ODT 电阻。
+115 高阻
+127 内存电源选项
+128 命令速率 (Cmd2T)
+129 选择地址和命令总线的 1T 或 2T 模式。
+12C 降速模式 (GDM)
+12D Gear Down Mode
+12E 内存节能 (Power Down)
+12F 控制内存空闲时的节能模式。
+130 CAD 总线时序
+131 选择自动或手动设置 CAD 信号的建立时间。
+132 AddrCmdSetup
+133 地址与命令信号建立时间，0-63。|Address/command setup, 0-63.
+134 CsOdtSetup
+135 片选与 ODT 信号建立时间，0-63。|Chip select / ODT setup, 0-63.
+136 CkeSetup
+137 CKE 信号建立时间，0-63。|CKE setup, 0-63.
+138 CAD 总线驱动强度
+139 选择自动或手动设置 CAD 信号驱动强度。
+13A ClkDrvStren
+13B 时钟信号驱动强度。
+142 AddrCmdDrvStren
+143 地址和命令信号驱动强度。
+144 CsOdtDrvStren
+145 片选和 ODT 信号驱动强度。
+146 CkeDrvStren
+147 CKE 信号驱动强度。
+148 数据总线控制
+149 选择自动或手动设置端接电阻。
+14A RttNom
+14B 正常工作时的端接电阻。
+14C 关闭 RttNom
+154 RttWr
+155 写入时的端接电阻。
+156 关闭动态 ODT
+157 高阻
+158 RttPark
+159 空闲时的端接电阻。
+15A 关闭 RttPark
+15B 总线频率与分频 (FCLK)
+15C 自动模式下 FCLK 与内存时钟 MCLK 按 1:1 同步。|Automatically matches FCLK to MCLK.
+15D 自动时 FCLK = MCLK。建议 FCLK 不高于 MCLK。|Auto matches MCLK.
+15E 自动加速超频 (PBO)
+15F 开启后可在主板限制内提高功耗和电流上限，并以更高电压持续加速。|Allows boost beyond AMD power and current limits up to board limits.
+160 自动加速超频 (PBO)
+161 开启后可在主板限制内提高功耗和电流上限，并以更高电压持续加速。|Allows boost beyond AMD power and current limits up to board limits.
+162 PBO 功耗与电流限制
+163 可使用默认值或主板上限。手动模式可单独设置 PPT/TDC/EDC。|AMD, board or manual limits.
+164 PPT 功耗上限 (W)
+165 处理器总功耗上限，以主板支持的最大值为限。|Socket power limit (W).
+166 TDC 持续电流上限 (A)
+167 设置 CPU 核心的持续电流上限。|CPU sustained current limit in amps.
+168 EDC 短时电流上限 (A)
+169 设置 CPU 核心的短时电流上限。|CPU peak current limit in amps.
+16A SoC TDC 持续电流 (A)
+16B 设置 SoC 的持续电流上限。|SoC sustained current limit in amps.
+16C SoC EDC 短时电流 (A)
+16D 设置 SoC 的短时电流上限。|SoC peak current limit in amps.
+16E PBO 加速系数
+16F 选择自动或手动控制加速系数。
+170 PBO 加速系数
+171 更改 AMD 默认保护策略，可能提高持续负载下的频率。|Overrides AMD reliability limits.
+172 曲线优化器 (CO)
+173 曲线优化器 (CO)
+174 调整电压与频率曲线。正值提高电压，负值降低电压。|Shift the voltage curve up (+) or down (-).
+175 全部核心
+176 每个核心
+177 全核曲线正负号
+178 正值提高电压，负值降低电压。|Voltage up (+) or down (-).
+179 全核曲线调整量
+17A 输入整数。数值越大，曲线移动越多。|Offset magnitude.
+17B 核显曲线优化器
+17C 调整核显电压与频率曲线。正值提高电压，负值降低电压。|Shift the GFX voltage curve up (+) or down (-).
+17D 核显曲线优化器
+17E 核显曲线优化器
+17F 核显曲线正负号
+180 正值提高电压，负值降低电压。|Voltage up (+) or down (-).
+181 核显曲线调整量
+182 输入整数。数值越大，曲线移动越多。|Offset magnitude. Default is 0.
+183 正
+184 负
+185 核心 0 曲线正负号
+186 正值提高电压，负值降低电压。|Voltage up (+) or down (-).
+187 核心 0 曲线调整量
+188 输入整数。数值越大，曲线移动越多。|Offset magnitude.
+189 节能模式 (ECO)
+18A 节能模式 (ECO)
+18B 节能模式 (ECO)
+18C 降低处理器功耗上限。可用选项取决于处理器。|Reduce socket power.
+18D 节能模式 (65 W)
+18E 节能模式 (45 W)
+199 CPU 最大加速频率调整 (MHz)
+19A 提高 CPU 自动加速频率的上限。|CPU boost limit.
+19B GPU 最大加速频率调整 (MHz)
+19C 提高 GPU 自动加速频率的上限。|GPU boost limit.
+1A6 处理器温度上限
+1A7 降低处理器允许的最高温度。|Lower CPU temperature limit.
+1A8 处理器温度上限 (C)
+1A9 降低处理器允许的最高温度。|Lower CPU temperature limit.
+1AA CPU 加速频率调整
+1AB 提高 CPU 自动加速频率的上限。|CPU boost limit.
+1AC GPU 加速频率调整
+1AD 提高 GPU 自动加速频率的上限。|GPU boost limit.
+1AE 低温超频模式 (LN2)
+1AF 用于 LN2 超频时的低温环境。|For LN2 cooling.
+1B0 SoC 电压 (mV)
+1B1 用于内存与 FCLK 超频，也影响核显电压。需开启 SoC 超频模式才能强制使用此值。|Force via SoC/Uncore OC Mode.
+1B2 SoC 超频模式
+1B3 强制 SoC 以最高频率运行，可能增加空闲功耗。|Force uncore clocks. Raises idle power.
+1B4 VDDP 电压控制
+1B5 DDR4 信号接口电压来自内存电源，不可超过 VDDIO。|DDR4 PHY voltage. Must not exceed VDDIO.
+1B6 VDDG 电压控制
+1B7 总线数据电压来自 SoC 电源，不可超过 SoC 电压。|Fabric voltage. Must not exceed VDD_SOC.
+1B8 VDDG CCD 电压 (mV)
+1B9 VDDG IOD 电压 (mV)
+1BA 总线数据电压来自 SoC 电源，不可超过 SoC 电压。|Fabric voltage. Must not exceed VDD_SOC.
+1BB 主板电压信息|Onboard Voltage (read only)
+1BC 只读。固件可能显示默认值。|Read-only. May show defaults.
+1BD 游戏模式
+1BE 开启游戏模式后，CCD 控制失效。如需调整 CCD，请先关闭游戏模式。|Disable Gaming Mode to use CCD control.
+1BF 每个处理器的 NUMA 节点数
+1C0 设置每个处理器的 NUMA 节点数。|NUMA nodes per socket.
+1C5 内存延迟优化
+1C6 优化内存延迟。
+1C7 LCLK 频率控制
+1C8 设置 LCLK 频率管理方式。
+1C9 LCLK 动态电源管理
+1CA 自动或开启时可降低频率以节能。关闭时使用固定频率。|Disable for fixed LCLK.
+1CB LCLK 增强型 PCIe 检测
+1CC 自动或开启时检测 PCIe 4.0 设备并优化 LCLK。关闭时使用默认值。|Optimize LCLK for PCIe Gen4.
+1CD VDDIO 电压控制
+1CE 提高 VDDIO
+1CF 降低 VDDIO
+1D0 本机不支持在此调压。|Read only.
+1D1 VDDIO 调整步数
+1D2 VDDIO 显示值 (mV)|VDDIO (mV)
+1D3 固件显示值可能为默认值，非实测电压。|May show defaults, not measured.
+1D4 VTT 电压控制
+1D5 本机不支持在此调压。|Read only.
+1D6 VTT 调整值 (N)
+1D7 VTT 显示值 (mV)|VTT (mV)
+1D8 固件显示值可能为默认值，非实测电压。|May show defaults, not measured.

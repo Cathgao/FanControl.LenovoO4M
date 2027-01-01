@@ -174,18 +174,38 @@ def patch_setup(item, entry=LINK):
             else:
                 extra = string(STRINGS[lang][1] if lang in STRINGS else "")
         put(pe, pos, size + len(extra), 3)
-        inserts.append((where, extra))
+        inserts.append((where, where, extra))
         pos += size
     require(pos == end - 4, "unexpected packages")
-    added = sum(len(data) for _, data in inserts)
+    return repack_setup(item, pe, inserts)
+
+
+def repack_setup(item, pe, edits):
+    """Replace sorted, disjoint [start, stop) ranges inside the Setup HII list."""
+    start = 0x7c
+    old_size = num(item, start-4, 3) - 4
+    opt = num(pe, 60) + 24
+    rsrc = opt + 240 + 4*40
+    reloc = rsrc + 40
+    base = num(pe, rsrc+20)
+    pkg = base + 0x60
+    end = pkg + num(pe, pkg+16)
+    require(len(pe) == old_size and pe[pkg:pkg+16] == SETUP_GUID and
+            pe[reloc:reloc+6] == b".reloc" and num(pe, opt+144) == 0, "wrong Setup layout")
+    prev = pkg + 20
+    for low, high, _ in edits:
+        require(prev <= low <= high <= end-4, "overlapping or out-of-range HII edit")
+        prev = high
+    added = sum(len(data) - (high-low) for low, high, data in edits)
+    require(added >= 0, "unexpected resource shrink")
     growth = align(added, 32)
     for offset in (pkg+16, base+0x4c, rsrc+8, opt+132):
         put(pe, offset, num(pe, offset) + added)
     for offset in (rsrc+16, reloc+12, reloc+20, opt+152, opt+8, opt+56):
         put(pe, offset, num(pe, offset) + growth)
     pe[end:end] = bytes(growth - added)
-    for where, data in reversed(inserts):
-        pe[where:where] = data
+    for low, high, data in reversed(edits):
+        pe[low:high] = data
     return ffs(SETUP_GUID, 7, item[24:start-4] + section(16, pe) + item[start+old_size:])
 
 
@@ -236,7 +256,7 @@ def rebuild(dec, driver):
     return bytes(inner)
 
 
-def compress(data, font=False):
+def compress(data, font=False, *, compact_font=False):
     # Firmware stores the real size and no EOS marker. Python's FORMAT_ALONE
     # encoder always emits a marker. Use liblzma >= 5.4 LZMA1EXT instead.
     class Options(ct.Structure):
@@ -257,6 +277,8 @@ def compress(data, font=False):
     opt.lc, opt.lp, opt.pb, opt.depth, opt.flags = 4, 0, 0, 4096, 0
     if font:
         opt.lc, opt.pb, opt.dictionary = 3, 2, 1 << 24
+        if compact_font:
+            opt.lc, opt.pb = 1, 1
     chain = (Filter * 2)(Filter(0x4000000000000002, ct.addressof(opt)), Filter(-1, None))
     out = ct.create_string_buffer(len(data))
     used = ct.c_size_t()
@@ -273,6 +295,10 @@ def compress(data, font=False):
 def build(rom, driver):
     require(len(rom) == 0x1000000 and sha(rom[OUTER:END]) == FV_HASH, "need stock O4MKT2EA DXE FV")
     inner = rebuild(unpack(rom), driver)
+    return pack_volume(rom, inner)
+
+
+def pack_volume(rom, inner):
     packed = compress(inner)
     item = ffs(rom[BUNDLE:BUNDLE+16], 11, section(2, rom[BUNDLE+28:BUNDLE+48] + packed))
     gap = LIMIT - BUNDLE - align(len(item))

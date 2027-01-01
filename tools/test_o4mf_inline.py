@@ -17,11 +17,15 @@ def check(image, previous=None):
         old = previous.read_bytes()
         require(sha(old[START:END]) == REGIONS["v5"][1], "expected a private launch form reference dump")
         # Same input twice for this deterministic offline test. Never save the result.
-        new = merge(old, old, "v7")
+        new = merge(old, old, "v7", reference=data)
         require(new == old[:START] + data[START:END] + old[END:], "region mismatch")
-        require(merge(new, new, "v5") == old, "reference image round trip failed")
+        require(merge(new, new, "v5", reference=old) == old, "reference image round trip failed")
         changed = [i for i in range(0, len(old), 4096) if old[i:i+4096] != new[i:i+4096]]
         print(f"PASS reference round trip, {len(changed)} changed 4 KiB sectors", flush=True)
+    simulate_inline(data)
+
+
+def simulate_inline(data):
     setup, = (f for f in files(unpack(data)[16:]) if f[:16] == SETUP_GUID)
     pos = setup.index(SETUP_GUID, 24) + 20
     forms = setup[pos:pos + num(setup, pos, 3)]
