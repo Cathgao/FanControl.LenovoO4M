@@ -1,48 +1,44 @@
-# UEFI ⇄ EC 自定义风扇曲线协议与静态逆向补充
+# UEFI ⇄ EC 协议、8051 补丁与在线软刷说明
 
-主 BIOS 使用 [O4MKT2EA V9](O4MF_BIOS.md)。本机 EC 为 O4MCT1DA，运行 O4MF v2 补丁，通信协议为 O4MF v1。官网包中的 O4MCT1FA 仅用于对照，地址映射见第 5 节。
-
-## 1. `O4MCT1FA.BIN` 的 `0x127FF` 校验规则核查结论
-
-### 结论：**`0x127FF = 0x39` 不是校验和，而是槽位占位标记（BCD 槽位编号）**
-
-对 `0x10000..0x127FF`（40 个 256 字节槽位，Slot `0x00..0x27`）逐槽比对结果如下：
-
-1. **槽位分类**：
-   - **11 个活跃热管理表槽位**：`0x01, 0x02, 0x07, 0x0B..0x12`（除 `0x07` 末字节为 `0xBE` 外，其余 10 个活跃槽位 `+0xFF` 均为 `0x00`）。
-   - **2 个全 `0xFF` 空白槽位**：`0x14`（`+0xFF = 0x20`）、`0x1E`（`+0xFF = 0x20`）。
-   - **27 个模板槽位**：前 255 字节（`+0x00..+0xFE`）与 `Slot 0x00`（`0x10000..0x100FE`）**字节级 100% 相同**，唯独末字节 `+0xFF` 按生成工具的 BCD/十进制编号递增：
-     - `0x103FF = 0x03`, `0x104FF = 0x04`, `0x105FF = 0x05`, `0x106FF = 0x06`, `0x108FF = 0x08`, `0x109FF = 0x09`, `0x10AFF = 0x10`（BCD 十进制 10）
-     - `0x113FF = 0x19`, `0x114FF = 0x20`
-     - `0x115FF = 0x01`, `0x116FF = 0x12` .. `0x11DFF = 0x19`, `0x11EFF = 0x20`
-     - `0x11FFF = 0x02` .. `0x124FF = 0x07`, `0x125FF = 0x03`, `0x126FF = 0x08`
-     - **`0x127FF = 0x39`（Slot `0x27` = 十进制 `39` 的 BCD 表示）**
-2. **常见校验算法排查**：对 `0x00000..0x127FE`、`0x00000..0x0FFFF`、`0x10000..0x127FE`、`0x10100..0x127FE`、`0x12000..0x127FE`、`0x12700..0x127FE`、`0x12780..0x127FE` 分别测试 `sum8`、`two's comp`、`one's comp`、`xor8`、`sum16`，**均不等于 `0x39`（或相加为 `0`）**。
-3. **EC 代码交叉验证**：
-   - 全镜像搜索 `MOV DPTR, #0x97FF`、`0x01 0x27 0xFF`、`0x27 0xFF`、`0x01 0x28 0x00`：**0 命中**。
-   - SMFI 读取入口仅两处：`0x5C1F` → `0x2FE5`（`SMFI 0x103B..0x103F`），仅将单个 256B 槽位拷入 `XDATA 0x9700..0x97FF`，**未做任何校验和检查**；`0x0FE00..0x0FEEF` 为 EC Flash 更新 stub（由 `0x2658`/`0x2DA5` 跳转）。
-   - `0x0040..0x004F` 为标准 `IT8638E` 启动签名（`A5×8 87 30 5A 5A AA AA 55 55`）。
-   - **`0xFFF8..0xFFFF` 结构已通过 `O4MCT1DA` / `O4MCT1FA` 双版本比对证实**：`0xFFF8` 为次版本号（`0x1D` / `0x1F`），`0xFFF9..0xFFFD` 为标识 `"AO4MC"`，**`0xFFFE..0xFFFF` 为 16 位大端字节累加和校验（覆盖 `0x00000..0x127FF`，计算时先把 `0xFFFE..0xFFFF` 视作 `0xFF, 0xFF`）**——此前误认为 ASCII `"BX"`（`0x42 0x58` 只是 `1FA` 校验和的巧合）。
-     - `O4MCT1DA`：计算值 `0x02F7` == 存储值 `0x02F7`
-     - `O4MCT1FA`：计算值 `0x4258` == 存储值 `0x4258`
-     - EC 运行期本身不读取 `0xFFF8..0xFFFF`（全镜像无 `MOV DPTR, #0xFFF8..0xFFFF`），但刷写/外部校验可能依赖该字段，**打补丁时应同步重算并写回 `0xFFFE..0xFFFF`**。
-
-> **结论与提醒**：修改 `O4MCT1FA.BIN` 的 `0x0DBB1..0x0FDFF`（8,783 B 连续 `0xFF` 空闲区）或 `O4MCT1DA` 的 `0x0D9A6..0x0FDFF`（9,306 B）及挂钩点时，EC 运行期本身不校验 `0x127FF`，但需同步更新 `0xFFFE..0xFFFF` 的 16 位累加和；且仍需注意外部刷写器/BootROM 是否存在其他镜像级校验。
+本文档描述主 BIOS [O4MKT2EA](O4MF_BIOS.md) 与 EC `O4MCT1DA`（兼容参考包 `O4MCT1FA`）之间的 `O4MF` 通信协议、EC 补丁布局、验证方法以及 Linux 在线软刷通道。
 
 ---
 
-## 2. `PMC2`（`XDATA 0x9500..0x95FF`）占用图与空闲区间
+## 1. EC 镜像校验与存储布局
 
-### 2.1 Host `PMC2` 邮箱接口无范围过滤
-反汇编确认 `PMC2`（`0x1510..0x1514`，主机端口 `0x03F0/0x03F2`）命令分发位于 `0x1E7A..0x1FCC`：
-- `Cmd 0x80`（读）→ `0x1E8C` → `0xC377` → `0xC61E`：直接读取 `XDATA[0x9500 + offset]`（`0x00..0xFF` **全范围可读，无过滤**）。
-- `Cmd 0x81`（写）→ `0x1EA8` → `0xC37D` → `0xC61E`：直接写入 `XDATA[0x9500 + offset]`（`0x00..0xFF` **全范围可写，无写保护**）。
-- `Cmd 0x82` / `0x83`：标准 ACPI Burst Enable / Disable（`0x1EB3` / `0x1EC7`）。
-- `Cmd 0x84..0x8F`：跳转表指向 `0xC383..0xC38E`，均为空 `RET`。
+### 1.1 `0x127FF` 占位标记
 
-### 2.2 精确字节占用图（合并直接 `MOV DPTR` + `INC DPTR` + 间接循环）
+对 `0x10000..0x127FF`（40 个 256 字节槽位，Slot `0x00..0x27`）逐槽比对确认：
+- **11 个活跃热管理表槽位**：`0x01, 0x02, 0x07, 0x0B..0x12`（除 `0x07` 末字节为 `0xBE` 外，其余 `+0xFF` 为 `0x00`）；
+- **2 个全 `0xFF` 空白槽位**：`0x14`、`0x1E`（`+0xFF = 0x20`）；
+- **27 个模板槽位**：前 255 字节与 `Slot 0x00` 完全一致，末字节 `+0xFF` 为 BCD/十进制槽位编号，**`0x127FF = 0x39` 仅为 Slot `0x27`（十进制 39）的占位标记，不是校验和**。
+- EC 代码中无任何读取 `0x127FF` 或跨槽校验逻辑；`SMFI` 读取入口仅按单槽拷入 `XDATA 0x9700..0x97FF`。
 
-单纯搜索 `MOV DPTR, #0x95xx` 会漏掉 `0x3AE6..0x3BB3`、`0x4C30..0x4C39` 与 `0x4F14..0x4F45` 中的多字节数组/结构体。合并全部直接与间接访问后，完整占用图如下（`#` = 已占用，`.` = 静态分析空闲）：
+### 1.2 `0xFFF8..0xFFFF` 镜像校验和
+
+| 字段 | 范围 | 含义 |
+|---|---|---|
+| 次版本号 | `0xFFF8` | `O4MCT1DA`: `0x1D`；`O4MCT1FA`: `0x1F` |
+| 标识字符串 | `0xFFF9..0xFFFD` | `"AO4MC"` |
+| 16 位校验和 | `0xFFFE..0xFFFF` | 覆盖 `0x00000..0x127FF` 的大端字节累加和（计算时先把 `0xFFFE..0xFFFF` 视为 `0xFF, 0xFF`） |
+
+原始校验和：`O4MCT1DA` = `0x02F7`，`O4MCT1FA` = `0x4258`。EC 运行期不读取该区域，但补丁工具 [tools/o4mf_ec_patch.py](../tools/o4mf_ec_patch.py) 会在生成镜像时自动重算并写回 `0xFFFE..0xFFFF`。
+
+---
+
+## 2. XDATA 空间与 `PMC2` 邮箱窗口
+
+### 2.1 `PMC2`（`XDATA 0x9500..0x95FF`）无过滤直通
+
+`PMC2`（主机端口 `0x03F0 / 0x03F2`）命令分发：
+- `Cmd 0x80`（读）：直接读取 `XDATA[0x9500 + offset]`（`0x00..0xFF` 全范围无过滤）；
+- `Cmd 0x81`（写）：直接写入 `XDATA[0x9500 + offset]`（`0x00..0xFF` 全范围无写保护）；
+- `Cmd 0x82 / 0x83`：ACPI Burst Enable / Disable；
+- `Cmd 0x84..0x8F`：空 `RET`。
+
+### 2.2 `PMC2` 静态占用图
+
+合并直接 `MOV DPTR`、`INC DPTR` 与间接数组循环后的占用情况（`#` = 已占用，`.` = 静态空闲）：
 
 ```text
       0 1 2 3 4 5 6 7 8 9 A B C D E F
@@ -64,222 +60,147 @@
   Fx: . . . . # # # # # # # # # # # #
 ```
 
-主要已占用区域：
-- `0x00..0x06`：温度阈值/采样（`0x00`=95°C 临界阈值，`0x01`=Temp 4，`0x04`=Temp 2）
-- `0x09..0x18`：8× `u16` 遥测值（与 `0x9609..0x9618` 镜像）
-- `0x19..0x1C` / `0x21..0x24` / `0x30`：手动占空比目标、LUT 输出与掩码
-- `0x29..0x2F`：告警阈值 `0x29`（80°C）与状态/配置字节
-- `0x31..0x35`, `0x39..0x3D`, `0x41..0x4A`, `0x51..0x5A`, `0x61..0x74`, `0x81..0x85`, `0x89..0x8D`：热管理 5 温区数组（`0x3B00..0x3BB3` 循环界限为 4 项，`0x5D38..0x5FBD` 显式写第 5 项）
-- `0x99..0x9A`：标志位掩码；`0x9B..0xBA`：4 通道 × 8 B 结构体（`0x4C30: idx*8 + 0x9B`）；`0xBB..0xBD`：3 B；`0xBE..0xCF`：3 路曲线中间拐点
-- `0xD0..0xD1`, `0xDB..0xE9`, `0xF4..0xFF`：控制参数与运行态（`0xFE..0xFF` 为 `u16`）
+`PMC2` 最大连续空闲段为 **`0x75..0x80`（12 B）**，实机只读探测全 `0x00` 且稳定，因此用作 `O4MF` 间接邮箱窗口（主机侧同样可经 PawnIO 访问，而 `PMC1` `0x0062/0x0066` 在 Windows 下被 PawnIO 拒绝）。
 
-### 2.3 全部静态空闲区间（共 73 B，分散在 12 段）
+### 2.3 EC 私有状态与双缓冲（`XDATA 0x9660..0x96FF`）
 
-| 偏移范围 | XDATA 地址 | 字节数 | 说明 |
-|---|---|---|---|
-| **`0x75..0x80`** | `0x9575..0x9580` | **12 B** | **最大连续空闲段，推荐作为 `O4MF` v1 间接邮箱窗口** |
-| `0x8E..0x98` | `0x958E..0x9598` | 11 B | 次大连续空闲段（备用） |
-| `0xEA..0xF3` | `0x95EA..0x95F3` | 10 B | 第三大连续空闲段（备用） |
-| `0xD2..0xDA` | `0x95D2..0x95DA` | 9 B | 备用 |
-| `0x4B..0x50` | `0x954B..0x9550` | 6 B | 数组对齐空隙 |
-| `0x5B..0x60` | `0x955B..0x9560` | 6 B | 数组对齐空隙 |
-| `0x1D..0x20` | `0x951D..0x9520` | 4 B | 备用 |
-| `0x25..0x28` | `0x9525..0x9528` | 4 B | 备用 |
-| `0x36..0x38`, `0x3E..0x40`, `0x86..0x88` | — | 各 3 B | 碎片 |
-| `0x07..0x08` | `0x9507..0x9508` | 2 B | 碎片 |
+`PMC1` 尾部 `0x9621..0x96FF` 全固件零引用，补丁固定使用其中的 `0x9660..0x96FF`：
 
-> **关键发现（为什么不直接平铺存进 `PMC2`）**：3 路 × 6 点曲线 + 参数头 + CRC 至少需要 **64 B**，而 `PMC2` 最大连续空闲只有 **12 B**。强行拆分塞进碎片既脆弱又难维护。
->
-> **实机只读验证（2026-12-29，管理员 PawnIO，`IT8638E`）**：
-> - `PMC2[0x75..0x80]`（12 B 主邮箱）实时全为 `00`，间隔 1.0 秒无变化；
-> - 备用段 `0x8E..0x98`（11 B）、`0xD2..0xDA`（9 B）、`0xEA..0xF3`（10 B）同样全 `00` 且稳定；
-> - 同一快照中 `PMC2[0x00]=0x5F (95°C)`、`PMC2[0x01]=0x21 (33°C, HWM1 T4=37°C)`、`PMC2[0x04]=0x10 (16°C, HWM1 T2=17°C)`、`PMC2[0x29]=0x50 (80°C)`、`PMC2[0x30]=0x07`（插件接管中）；
-> - `PMC1`（`0x0062/0x0066`）被 PawnIO 返回 `0x80070005`（拒绝访问），进一步印证主机端协议应只走 `PMC2[0x75..0x80]`。
-
-### 2.4 附带对比：`PMC1`（`0x9600..0x96FF`）与其他 EC XDATA 空闲页
-- **`PMC1`（`0x9600..0x96FF`）** 全固件仅使用 `0x00..0x07`、`0x09..0x18`、`0x19`、`0x1A`、`0x20`（共 27 B），**`0x9621..0x96FF` 有 223 B 连续静态空闲**，且 `0xC369..0xC376` / `0xB2EE..0xB2F9` 提供同样无过滤的 256 B `Cmd 0x80/0x81` 读写。`DSDT_0` 中**未声明 `PNP0C09`**（仅存在 `IOEC` 对 `0x62/0x66` 的定义）。
-- **其他 XDATA 页**：
-  - `0x9700..0x97FF` 不可用于存放自定义曲线（`0x5C1F` 切模式时会整页 256 B 覆盖）；
-  - `0x949E..0x94FF`（98 B）、`0x0848..0x08FF`（184 B）、`0x9100..0x91FF`（256 B）无直接 `MOV DPTR` 命中（实机前仍需确认是否被间接指针或硬件映射占用）。
-
-### 2.5 已确认的唯一最佳 EC 挂钩点
-`0x597A: LCALL 0x439C` 是全固件对风扇输出函数 `0x439C` 的**唯一调用者**：
-```asm
-5970: MOV   DPTR, #0x9025
-5973: MOVX  A, @DPTR
-5974: CJNE  A, #0x01, 0x597D
-5977: LCALL 0x422C      ; 原厂 RPM 闭环控制 -> 更新 0x9077/0x9078/0x9079
-597A: LCALL 0x439C      ; <- 仅需 3 字节补丁改为 LCALL 0xDC00（位于 0x0DBB1..0x0FDFF 空闲区）
-597D: RET
-```
-`0xDC00` 在写入 `0x9077..0x9079`（仅限已启用且未被 `PMC2[0x30]` 手动接管的通道）后，尾跳 `LJMP 0x439C`，可 **100% 复用原厂 LUT（`0xCE50`/`0xCEB5`/`0xCF1A`）、`PMC1[0x20]` 机箱路由和 `PMC2[0x30]` 手动接管优先级**。
+| XDATA 范围 | 大小 | 用途 |
+|---|---|---|
+| `0x9660..0x9663` | 4 B | 初始化哨兵 `"O4MI"` |
+| `0x9664..0x967F` | 28 B | 邮箱状态、序号、错误码、EMA 定点数、降温滞后锁存、当前占空比与临时变量 |
+| `0x9680..0x96BF` | 64 B | `Active` 活动曲线缓冲区 |
+| `0x96C0..0x96FF` | 64 B | `Staging` 待提交曲线缓冲区 |
 
 ---
 
-## 3. `UEFI ⇄ EC` 自定义风扇曲线协议设计（`O4MF` v1）
+## 3. `O4MF` 协议规范
 
-### 3.1 传输层选型
-- **推荐主方案**：**`PMC2[0x75..0x80]` 12 B 间接邮箱** + EC 私有 XDATA 双缓冲（**64 B Staging + 64 B Active**，如候选区 `0x9680..0x96BF` / `0x96C0..0x96FF` 或 `0x94A0..0x94DF` / `0x0880..0x08BF`）。
-  - 优点：零 OS ACPI `0x62/0x66` 竞争风险、原子提交（CRC 校验失败不影响正在运行的曲线）、自带 `PING` 探测机制（未打补丁的原厂 EC 不会应答）。
-- **备选方案**：若实机确认 Windows/Linux 永不访问 `PMC1` (`0x0062/0x0066`)，也可直接把 64 B 曲线块平铺在 `PMC1[0x80..0xBF]`，省去分块邮箱代码。
+配套定义：[uefi/o4mf_protocol.h](../uefi/o4mf_protocol.h)、[tools/fan_curve_proto.py](../tools/fan_curve_proto.py)。
 
-### 3.2 12 字节邮箱寄存器定义（`PMC2[0x75..0x80]` / `XDATA 0x9575..0x9580`）
+### 3.1 12 字节邮箱寄存器（`PMC2[0x75..0x80]`）
 
 | `PMC2` 偏移 | 名称 | 方向 | 说明 |
 |---|---|---|---|
-| `0x75` | `MB_CMD` | H→E | 命令码（`0x00` = 空闲/已完成；主机填完其余参数后最后写入） |
+| `0x75` | `MB_CMD` | H→E | 命令码（`0x00` = 空闲；写完参数后最后写入） |
 | `0x76` | `MB_SEQ` | H→E | 滚动序号 `1..255`（跳过 `0`）；EC 在 `MB_CMD != 0 && MB_SEQ != MB_ACK_SEQ` 时执行 |
-| `0x77` | `MB_ADDR` | H→E | 64 B 缓冲区字节偏移（`0x00..0x3F`）或 `GET_INFO` 子项 |
+| `0x77` | `MB_ADDR` | H→E | 64 B 缓冲偏移（`0x00..0x3F`）或 `GET_INFO` 子项 |
 | `0x78` | `MB_LEN` | H→E | 分块读写长度（`1..4`） |
-| `0x79..0x7C` | `MB_DATA0..3` | H⇄E | 4 字节数据窗口（`READ_CHUNK` 时 `MB_DATA0` 选缓冲：`0`=Active，`1`=Staging） |
-| `0x7D` | `MB_STATUS` | E→H | `bit0`: Active 有效；`bit1`: Staging 打开；`bit2`: 上条命令成功；`bit3`: 温度有效；`bit4`: 高温强制兜底中；`bit5`: 回退原厂曲线；`bit6..7`: 保留 `0` |
-| `0x7E` | `MB_ACK_SEQ` | E→H | EC 上次处理完的 `MB_SEQ`（初始 `0`） |
-| `0x7F` | `MB_ERR` | E→H | 错误码（见下表） |
-| `0x80` | `MB_FILT_TEMP` | E→H | 当前自定义引擎滤波后的温度 `°C`（`0xFF` = 尚未采集到有效值） |
+| `0x79..0x7C` | `MB_DATA0..3` | H⇄E | 4 B 数据窗口（`READ_CHUNK` 时 `DATA0`：`0`=Active，`1`=Staging） |
+| `0x7D` | `MB_STATUS` | E→H | `bit0`: Active 有效；`bit1`: Staging 打开；`bit2`: 上条命令成功；`bit3`: 温度有效；`bit4`: 高温强制兜底中；`bit5`: 回退原厂；`bit6..7`: 保留 `0` |
+| `0x7E` | `MB_ACK_SEQ` | E→H | EC 上次处理完成的 `MB_SEQ`（初始 `0`） |
+| `0x7F` | `MB_ERR` | E→H | 错误码 |
+| `0x80` | `MB_FILT_TEMP` | E→H | 滤波后温度 `°C`（`0xFF` = 暂无有效采样） |
 
 #### 命令码（`MB_CMD`）
+
 | 值 | 名称 | 参数 | 行为 |
 |---|---|---|---|
-| `0x00` | `NOP` | — | 空闲 / 命令结束标记 |
-| `0x01` | `GET_INFO` | `MB_ADDR=0/1/2` | `0`: `[PROTO=1, MAX_CH=3, MAX_PTS=6, CFG_SIZE=64]`；`1`: `[active_seq, active_crc8, ch_enable, flags]`；`2`: `[duty0, duty1, duty2, raw_temp4]` |
-| `0x02` | `BEGIN_WRITE` | — | 清零 64 B Staging 缓冲，置 `ST_STAGING=1`（不影响 Active） |
-| `0x03` | `WRITE_CHUNK` | `ADDR`, `LEN(1..4)`, `DATA[0..LEN-1]` | 向 Staging 写入 `LEN` 字节（要求 `ST_STAGING=1` 且 `ADDR+LEN<=64`） |
-| `0x04` | `READ_CHUNK` | `ADDR`, `LEN(1..4)`, `DATA0(0=Active,1=Staging)` | 回读 `LEN` 字节到 `DATA[0..LEN-1]` |
-| `0x05` | `COMMIT` | — | 校验 Staging 的 Magic/Version/CRC-8/范围/单调性；通过则原子拷入 Active、重置滞后状态并置 `ST_ACTIVE_VALID=1`，失败则保留旧 Active 并清 `ST_STAGING` |
-| `0x06` | `ABORT` | — | 丢弃 Staging，保持 Active 不变 |
-| `0x07` | `DISABLE` | — | 清除 `ST_ACTIVE_VALID=0`，平滑交回原厂曲线（不改 `PMC2[0x30]`） |
-| `0x08` | `PING` | `DATA[0..3]` | 将 `DATA[0..3]` 按位取反写回（原厂未打补丁 EC 无法应答，UEFI 可在 `<10ms` 内安全探测） |
+| `0x00` | `NOP` | — | 空闲 |
+| `0x01` | `GET_INFO` | `MB_ADDR = 0/1/2` | `0`: `[1, 3, 6, 64]`（协议/通道数/折点数/配置长度）；`1`: `[active_seq, active_crc8, ch_enable, flags]`；`2`: `[duty0, duty1, duty2, raw_temp4]` |
+| `0x02` | `BEGIN_WRITE` | — | 清零 64 B `Staging`，置 `ST_STAGING=1`（不影响 `Active`） |
+| `0x03` | `WRITE_CHUNK` | `ADDR`, `LEN(1..4)`, `DATA` | 写入 `Staging`（需 `ST_STAGING=1` 且 `ADDR+LEN<=64`） |
+| `0x04` | `READ_CHUNK` | `ADDR`, `LEN(1..4)`, `DATA0` | 回读 `Active` (`0`) 或 `Staging` (`1`) |
+| `0x05` | `COMMIT` | — | 校验 `Staging` 的 Magic / Version / CRC-8 / 范围 / 单调性；通过则原子拷入 `Active` 并置 `ST_ACTIVE_VALID=1`，失败保留旧 `Active` |
+| `0x06` | `ABORT` | — | 丢弃 `Staging`，保持 `Active` 不变 |
+| `0x07` | `DISABLE` | — | 清 `ST_ACTIVE_VALID=0`，平滑交回原厂曲线（不改 `PMC2[0x30]`） |
+| `0x08` | `PING` | `DATA[0..3]` | 将 `DATA[0..3]` 按位取反写回，用于安全探测 EC 是否支持 `O4MF` |
 
 #### 错误码（`MB_ERR`）
-`0x00` OK、`0x01` BAD_CMD、`0x02` BAD_STATE、`0x03` BAD_RANGE、`0x04` BAD_HEADER、`0x05` CRC_MISMATCH、`0x06` INVALID_CURVE。
 
-### 3.3 64 字节曲线配置块（`O4MF` v1，Little-Endian，Packed）
+`0x00` `OK`、`0x01` `BAD_CMD`、`0x02` `BAD_STATE`、`0x03` `BAD_RANGE`、`0x04` `BAD_HEADER`、`0x05` `CRC_MISMATCH`、`0x06` `INVALID_CURVE`。
 
-| 偏移 | 大小 | 字段 | 约束 / 默认说明 |
+### 3.2 64 字节曲线配置块（Little-Endian, Packed）
+
+| 偏移 | 大小 | 字段 | 约束 / 说明 |
 |---|---|---|---|
 | `0x00` | 4 | `magic` | `"O4MF"` (`4F 34 4D 46`) |
 | `0x04` | 1 | `version` | `0x01` |
-| `0x05` | 1 | `seq` | 配置版本号 `0..255` |
-| `0x06` | 1 | `flags` | `bit0`: 全局启用；`bit1`: 传感器毛刺时保持上次占空比（`0`=回退原厂）；`bit2`: 线性插值（`0`=阶梯模式）；`bit3..7`: 保留 `0` |
-| `0x07` | 1 | `ch_enable` | `bit0`=FAN1(CPU)，`bit1`=FAN2(Rear)，`bit2`=FAN3(Top+Front)；`bit3..7`: 保留 `0` |
-| `0x08` | 1 | `temp_source` | `0x01`=`PMC2[0x01]`(`Temp 4`, **推荐**)，`0x02`=`PMC2[0x03]`(`Temp 1`)，`0x03`=`PMC2[0x04]`(`Temp 2`)，`0x04`=`PMC2[0x06]`(`Temp 3`) |
-| `0x09` | 1 | `ema_shift` | 整数 EMA 右移 `k∈0..4`：`avg += (sample - avg) >> k`（`0`=禁用，`2`=`α=0.25`） |
-| `0x0A` | 1 | `hyst_down_c` | 降温滞后 `0..15 °C`（仅当温度较锁存高点回落 `>= hyst_down_c` 时才允许降速） |
+| `0x05` | 1 | `seq` | 配置序号 `0..255` |
+| `0x06` | 1 | `flags` | `bit0`: 全局启用；`bit1`: 毛刺时保持上次占空比（`0`=回退原厂）；`bit2`: 线性插值（`0`=阶梯）；`bit3..7`: `0` |
+| `0x07` | 1 | `ch_enable` | `bit0`=FAN1(CPU)，`bit1`=FAN2(Rear)，`bit2`=FAN3(Top+Front)；高 5 位 `0` |
+| `0x08` | 1 | `temp_source` | `0x01`=`PMC2[0x01]`(`Temp 4`, 推荐)，`0x02`=`PMC2[0x03]`(`Temp 1`)，`0x03`=`PMC2[0x04]`(`Temp 2`)，`0x04`=`PMC2[0x06]`(`Temp 3`) |
+| `0x09` | 1 | `ema_shift` | 整数 EMA 右移 `k∈0..4`：`avg += (sample - avg) >> k` |
+| `0x0A` | 1 | `hyst_down_c` | 降温滞后 `0..15 °C` |
 | `0x0B` | 1 | `ramp_up_pct` | 每 tick 最大升速步进 `1..100 %` |
 | `0x0C` | 1 | `ramp_down_pct` | 每 tick 最大降速步进 `1..100 %` |
-| `0x0D` | 1 | `crit_temp_c` | 强制高温保护阈值 `60..105 °C`（运行时亦与 `PMC2[0x00]` 取更小有效值） |
-| `0x0E` | 1 | `crit_duty_pct` | 触发保护时强制占空比 `80..100 %`（推荐 `100`） |
-| `0x0F` | 1 | `min_valid_temp_c` | 毛刺过滤下限 `5..40 °C`（默认 `10`） |
-| `0x10` | 1 | `max_valid_temp_c` | 毛刺过滤上限 `80..126 °C`（默认 `115`） |
-| `0x11` | 3 | `point_count[3]` | 各通道有效折点数量（启用通道 `2..6`，未启用 `0`） |
+| `0x0D` | 1 | `crit_temp_c` | 强制高温保护阈值 `60..105 °C`（运行时与有效的 `PMC2[0x00]` 取较小值） |
+| `0x0E` | 1 | `crit_duty_pct` | 高温保护占空比 `80..100 %` |
+| `0x0F` | 1 | `min_valid_temp_c` | 毛刺过滤下限 `5..40 °C` |
+| `0x10` | 1 | `max_valid_temp_c` | 毛刺过滤上限 `80..126 °C` |
+| `0x11` | 3 | `point_count[3]` | 各通道折点数（启用 `2..6`，未启用 `0`） |
 | `0x14` | 12 | `ch0_points[6]` | FAN1：`6 × (temp_c: u8, duty_pct: u8)` |
 | `0x20` | 12 | `ch1_points[6]` | FAN2：`6 × (temp_c: u8, duty_pct: u8)` |
 | `0x2C` | 12 | `ch2_points[6]` | FAN3：`6 × (temp_c: u8, duty_pct: u8)` |
 | `0x38` | 7 | `reserved[7]` | 必须全 `0x00` |
-| `0x3F` | 1 | `crc8` | **CRC-8/SMBUS**（`poly=0x07, init=0x00, xorout=0x00`）覆盖 `0x00..0x3E` |
+| `0x3F` | 1 | `crc8` | CRC-8/SMBUS（`poly=0x07, init=0x00, xorout=0x00`），覆盖 `0x00..0x3E` |
 
-**`COMMIT` 校验规则（全部通过才激活）**：
-- `magic == "O4MF"`、`version == 1`、`crc8` 匹配、`reserved` 全 `0`、`flags` / `ch_enable` 高保留位为 `0`；
-- `min_valid_temp_c < crit_temp_c < max_valid_temp_c`；
-- 对每个启用通道：`2 <= point_count <= 6`、`temp_c` 严格递增（`0..125`）、`duty_pct` 单调不减（`0..100`），多余点全 `0`。
+`COMMIT` 校验：header/CRC/保留位合法；`min_valid_temp_c < crit_temp_c < max_valid_temp_c`；启用通道 `2 <= point_count <= 6`、`temp_c` 严格递增（`0..125`）、`duty_pct` 单调不减（`0..100`），多余点全 `0`。
 
-### 3.4 EC 运行期调速状态机（适配 8051 纯整数运算）
-1. **有效性检查**：若 `!ST_ACTIVE_VALID` 或 `!(flags & 0x01)` → 置 `ST_FALLBACK=1`，直接跳 `0x439C`。
-2. **温度采样与防毛刺**：读取 `temp_source` 对应 `PMC2` 寄存器（默认 `PMC2[0x01]` = `Temp 4`）；若 `< min_valid_temp_c` 或 `> max_valid_temp_c`（如 `0°C` / `0x7F` / `0xFF` 毛刺），按 `flags.bit1` 选择保持上次有效值或回退原厂曲线。
-3. **EMA 平滑**：整数定点数 `ema_q8`（放大 256 倍防截断损失）：`ema_q8 += ((sample << 8) - ema_q8) >> ema_shift`。
-4. **硬件安全兜底（最高优先级）**：若有效温度 `>= min(crit_temp_c, valid(PMC2[0x00]))`，对全部 3 路强制写入 `crit_duty_pct`（无视滞后与缓降限制，置 `ST_CRIT_ACTIVE=1`）。
-5. **逐通道计算与手动优先级**：
-   - 若 `PMC2[0x30] & (1 << ch)` 为 `1`：**跳过该通道**，保留 [FanControl.LenovoO4M](../README.md) 手动控制绝对优先；
-   - 若 `ch_enable & (1 << ch)` 为 `0`：跳过该通道（保留原厂 `0x9077+ch`）；
-   - 否则执行**降温滞后**（升温立即更新 `latched_temp[ch]`，降温仅当 `temp <= latched_temp[ch] - hyst_down_c` 时更新 `latched_temp[ch]`）→ **分段线性插值**（`y = y0 + (y1 - y0) * (t - t0) / (t1 - t0)`，8051 无符号 16-bit 乘除即可完成）→ **斜率限幅**（`ramp_up_pct` / `ramp_down_pct`）→ 钳制到 `[0, 100]` 写入 `0x9077 + ch`。
-6. **尾跳 `LJMP 0x439C`**。
+### 3.3 8051 运行期状态机
 
-### 3.5 UEFI 端持久化与生命周期
+1. **有效性检查**：若 `!ST_ACTIVE_VALID` 或 `!(flags & 0x01)`，置 `ST_FALLBACK=1`，直接尾跳原厂输出函数。
+2. **温度采样与防毛刺**：读取 `temp_source` 对应 `PMC2` 寄存器；超出 `[min_valid_temp_c, max_valid_temp_c]` 时按 `flags.bit1` 保持或回退。
+3. **EMA 平滑**：定点数 `ema_q8 += ((sample << 8) - ema_q8) >> ema_shift`。
+4. **高温保护兜底**：有效温度 `>= min(crit_temp_c, valid(PMC2[0x00]))` 时，3 路全部强制设为 `crit_duty_pct`（置 `ST_CRIT_ACTIVE=1`）。
+5. **逐通道计算**：
+   - 若 `PMC2[0x30] & (1 << ch)` 为 `1`：跳过该通道，保留 Windows 手动接管最高优先级；
+   - 若 `ch_enable & (1 << ch)` 为 `0`：保留原厂 `0x9077 + ch`；
+   - 否则执行降温滞后 → 分段线性插值（或阶梯查表）→ 斜率限幅 → 写入 `0x9077 + ch`。
+6. **尾跳原厂 PWM 输出函数**：100% 复用原厂风扇 LUT、`PMC1[0x20]` 机箱路由与 `PMC2[0x30]` 优先级。
 
-驱动将 64 字节配置保存到 `LenovoO4MFanCurve`。EndOfDxe 时检查变量和 EC 协议，必要时在 ReadyToBoot 重试。保存、恢复及验证步骤见[智能散热](O4MF_BIOS.md#智能散热)。
+### 3.4 UEFI 持久化
 
-## 4. 无风险离线参考原型与验证
-
-配套实现：[tools/fan_curve_proto.py](../tools/fan_curve_proto.py)（纯 Python 标准库，**零硬件 I/O**）：
-- 实现 `CurveConfig` 编解码、CRC-8/SMBUS、完整校验器；
-- 实现 `EcMailboxSim`（模拟 `PMC2[0x00..0xFF]`、`0x9575..0x9580` 邮箱、64 B Staging/Active 双缓冲与 `0x597A` 调速引擎）；
-- 实现 `UefiClientSim`（含 `PING` 探测、未打补丁原厂 EC 识别、分块写入/回读、`COMMIT`）；
-- 运行 `python tools/fan_curve_proto.py --test` 可验证全部边界与异常路径。
+DXE 驱动将配置保存在 `LenovoO4MFanCurve` 变量中；`EndOfDxe` 时校验并下发 EC，必要时在 `ReadyToBoot` 重试。交互流程见 [智能散热](O4MF_BIOS.md#智能散热)。
 
 ---
 
-## 5. 实机 `O4MCT1DA` 与官网 `O4MCT1FA.BIN` 全量对比（2026-12-31）
+## 4. EC 8051 补丁实现
 
-### 5.1 文件与校验信息
+构建脚本：[tools/o4mf_ec_patch.py](../tools/o4mf_ec_patch.py)（默认 `--target 1da`，兼容 `--target 1fa`）。
 
-| 项目 | `O4MCT1DA`（实机提取） | `O4MCT1FA.BIN`（官网包内） |
+- **`O4MCT1DA`（实机基线，128 KB）**：
+  - 补丁体积：`2,326 B` @ `0xDC00..0xE515`（`0xD9A6..0xFDFF` 空闲区剩余 `6,378 B`）；
+  - **双挂钩**：
+    1. `0x5822: LCALL 0x4244 → LCALL 0xDC00`（`~520 ms` 风扇输出周期，执行 `ensure_init` → `anti_windup_manual` → `eval_fan_curve` → `process_mailbox` → `sync_status_regs` → `LJMP 0x4244`）；
+    2. `0x05C6: LCALL 0xB050 → LCALL 0xE4D6`（`~5 ms` 主循环，执行 `ensure_init` → `process_mailbox` → `sync_status_regs` → `LJMP 0xB050`，降低邮箱响应延迟）。
+  - **手动模式 `anti_windup_manual`**：无论 `O4MF` 曲线是否启用，当 `PMC2[0x30]` 某通道处于手动接管且未触发高温保护（`40 <= PMC2[0x00] <= 115` 且 `PMC2[0x00] <= Temp 4 <= 115`）时，将 `0x9077 + ch` 与 `cur_duty[ch]` 同步为 `PMC2[0x19 + ch]`（忽略 `>100%` 异常值），彻底消除退出 FanControl / 刷新 / 关机时的风扇飙满。
+  - **尾部完整保留**：保留 `0x12800..0x1FFFF` 全 `0x00`（凑满 `128 KB`）并自动重算 `0xFFFE..0xFFFF` 校验和。
+- **`O4MCT1FA`（参考基线，74 KB）**：补丁 `2,262 B` @ `0xDC00..0xE4D5`（余 `6,442 B`），单挂钩 `0x597A → 0xDC00`（尾跳 `0x439C`）。
+
+### 4.1 `O4MCT1DA` 与 `O4MCT1FA` 关键地址对照
+
+两版在热管理表（`0x10000..0x127FF`）、启动签名（`0x0040..0x004F`）、Flash 更新 stub（`0x0FE00..0x0FEFF`）、3 张风扇 LUT 及 `PMC1/PMC2` 协议上逻辑完全一致；`1FA` 的代码主段整体后移 `+0x158`（仅多出冷启动外设初始化、刷写后看门狗硬复位以及状态机标志 `0x226A` / `0x0465` 守卫）。
+
+| 关键位置 | `O4MCT1DA`（实机） | `O4MCT1FA.BIN`（参考包） |
 |---|---|---|
-| 大小 | `131,072 B`（`128 KB`, `0x20000`） | `75,776 B`（`74 KB`, `0x12800`） |
-| SHA-256 | `0a12740f8abf8a463856ee29d11e739f08b98ecf94d8978a14a0513c69a52b20` | `e5eaf12760f071d514123f79611b6152f360984848495bcf391aab720faed880` |
-| `0x0040..0x004F` 启动签名 | 完全相同 | 完全相同 |
-| `0x0FE00..0x0FEFF` Flash 更新 stub | 完全相同（`256 B`） | 完全相同（`256 B`） |
-| `0x10000..0x127FF`（40 个 256 B 槽位，含 11 套热管理表） | **0 字节差异（100% 相同）** | **0 字节差异（100% 相同）** |
-| `0x12800..0x1FFFF`（尾部 `54 KB`） | **全 `0x00`**（零填充空闲区） | 无（文件截断） |
-| `0xFFF8..0xFFFF` | `1D 41 4F 34 4D 43 02 F7`（checksum = `0x02F7`） | `1F 41 4F 34 4D 43 42 58`（checksum = `0x4258`） |
-
-> 官网包内的 `Flash64.cmd` / `Flash.cmd` / `Quietflash.cmd` 均只刷写 `imageO4M.rom`，不含 EC 更新步骤。
-
-### 5.2 `1DA → 1FA` 真正的功能差异（代码多出 `523 B` / `0x20B`）
-
-直接逐字节对比 `0x00000..0x0FFFF` 有 `53,951 B`（`82.32%`）不同，但绝大多数只是**整体地址后移**（主体 `+0x158`，尾端累计 `+0x20B`）。对齐反汇编后，实际新增/修改仅 4 处，**不涉及任何散热表、风扇曲线、PWM 输出或 `PMC1`/`PMC2` 协议**：
-
-1. **冷启动外设初始化（`1FA 0x020B..0x0358`, `+344 B`）**：
-   在 `SP = 0xC0` 后若 `0x3B != 0xAA`（`0x3B = 0xAA` 仅由 Flash stub `0xFE8B` 软跳转时设置），新增一整段硬件寄存器初始化（`0x2215`、`0x2902`、`0x1F01..0x1F09`、`0x3105..0x3297`、`0x2006..0x20D1`、`0x1D09/0x1E01..0x1E0C`、`0x1001..0x1112`、`0x2A00` 等），并在出口清零 `XDATA[0x0465]`。
-2. **刷写后自动看门狗硬复位（`1FA 0xB1DB..0xB21A`, `+64 B`，取代 `1DA 0xB083` 的单条 `RET`）**：
-   Flash stub `0xFE8E` 软跳前会把跨软复位标志 `XDATA[0x220F]` 置为 `0xFC`。在 `1FA` 中，周期轮询若检测到 `XDATA[0x0080] == 0x55`：首次将 `0x220F` 从 `0xFC` 改为 `0xFF`，下次从 `0xFF` 清零并写入 `0x1F01..0x1F09`（key `0x27` 后 `SJMP $`）触发 EC 硬件复位。
-3. **状态机新增配对标志 `XDATA[0x226A]`（`1FA 0xB75B..0xC08E`）**：
-   在 `0x0080` 为 `0x33`/`0x55` 的分支中新增 `XDATA[0x226A]`（与原有 `0x2269` 配对记录状态值 `1/2/3/5`），并略微重排附近辅助函数（如读取 `0x9504` / Temp 2 与 `0x21` = 33°C 比较的函数）。
-4. **`XDATA[0x0465]` 状态保留守卫（`1FA 0xC722..0xC74D` 及 `0xD5F8..0xD6CF` 处 5 个 `+6 B` 判断）**：
-   在 `0xC722`（`0x2907 = 7`）中若 `0x2926 == 0xFF`，临时将 `0x0465` 置 `1`，使 `0xD5CF` 跳过修改 `0x2C00`、`0x2C02`、`0x2C03`、`0x2C04` 以及清零 `0x220F`（防止在 `0x220F == 0xFC` 复位流程完成前被提前清掉）。
-
-> 注：以上涉及的 `0x2215`、`0x2902`、`0x2C00..0x2C04`、`0x3105..0x3297`、`0x1001..0x1112` 因 `IT8638E` 手册属 NDA，此处仅依据固件指令行为描述；其中 `0x1F01..0x1F09` 触发硬复位、`0x220F` 保存 `0xFC/0xFE/0xFF`、`0x3B == 0xAA` 标记软跳均已由 Flash stub `0xFE85..0xFEDD` 直接证实。
-
-### 5.3 `O4MF` 补丁基线映射（`1FA → 1DA`）
-
-两版在风扇控速与 `PMC1/PMC2` 部分**逻辑完全一致**，推荐优先以实机原厂 **`O4MCT1DA`** 作为补丁基线：
-
-| 关键位置 | `O4MCT1FA.BIN` | `O4MCT1DA` | 核实结果 |
-|---|---|---|---|
-| 唯一风扇输出挂钩点 | `0x597A: LCALL 0x439C` | **`0x5822: LCALL 0x4244`** | 全固件唯一调用（偏移 `-0x158`） |
-| 挂钩所在函数 | `0x5942` | `0x57EA` | 偏移 `-0x158`，逻辑一致 |
-| 原厂 RPM 闭环函数 | `0x422C` | `0x40D4` | 偏移 `-0x158`，逻辑一致 |
-| 风扇输出函数 | `0x439C` | `0x4244` | 偏移 `-0x158`，逻辑一致 |
-| 3 张风扇 LUT（各 `101 B`） | `0xCE50 / 0xCEB5 / 0xCF1A` | `0xCC63 / 0xCCC8 / 0xCD2D` | 0 字节差异 |
-| `SMFI` 槽位读取 | `0x5C1F` → `0x2FE5` | `0x5AC7` → `0x2E8D` | 0 字节逻辑差异 |
-| `PMC2` 命令分发 / 读写 | `0x1E7A` / `0xC377` / `0xC37D` / `0xC61E` | `0x1D22` / `0xC1AB` / `0xC1B1` / `0xC452` | 逻辑一致 |
-| `PMC2[0x75..0x80]` 邮箱 | 静态空闲 | **静态空闲** | 117 个 `0x95xx` 引用集合完全相同 |
-| `PMC1[0x9621..0x96FF]` 缓冲 | 静态空闲 | **静态空闲** | 19 个 `0x96xx` 引用集合完全相同 |
-| Bank 0 连续 `0xFF` 空闲区 | `0xDBB1..0xFDFF`（`8,783 B`） | **`0xD9A6..0xFDFF`（`9,306 B`）** | 多出 `523 B` |
-| `SP` 初始值 | `0xC0` | `0xC0` | 一致 |
-| 刷回芯片尾部填充 | — | `0x12800..0x1FFFF` 全 `0x00` | 需保留以凑满 `128 KB` |
-| 镜像尾校验 `0xFFFE..0xFFFF` | `0x4258` | `0x02F7` | 打补丁后需按 `0..0x127FF`（`FFFE..FFFF=0xFF`）重算 |
+| 大小 | `131,072 B` (`0x20000`) | `75,776 B` (`0x12800`) |
+| 唯一风扇输出挂钩 | `0x5822: LCALL 0x4244` | `0x597A: LCALL 0x439C` |
+| 主循环快速邮箱挂钩 | `0x05C6: LCALL 0xB050` | — |
+| 原厂 RPM 闭环函数 | `0x40D4` | `0x422C` |
+| 风扇输出函数 | `0x4244` | `0x439C` |
+| 3 张风扇 LUT（各 `101 B`） | `0xCC63 / 0xCCC8 / 0xCD2D` | `0xCE50 / 0xCEB5 / 0xCF1A` |
+| Bank 0 连续 `0xFF` 空闲区 | `0xD9A6..0xFDFF`（`9,306 B`） | `0xDBB1..0xFDFF`（`8,783 B`） |
+| `0xFFF8..0xFFFF` | `1D 41 4F 34 4D 43 02 F7` | `1F 41 4F 34 4D 43 42 58` |
 
 ---
 
-## 6. 实机刷写、EC v2 双挂钩优化与在线软刷验证（2026-12-31）
+## 5. Linux 在线软刷通道（`PMC1 0xDC → 0xFE00`）
 
-### 6.1 EC v2 补丁改进（[tools/o4mf_ec_patch.py](../tools/o4mf_ec_patch.py)）
-- **基线切换**：默认 `--target 1da`（保留 `--target 1fa` 兼容），自动重算并写回 `0xFFFE..0xFFFF` 16 位大端校验和（`0x02F7 → 0x10DB`），严格保留 `0x12800..0x1FFFF` 全 `0x00`（完整 `128 KB`）。
-- **补丁体积**：`2,326 B` @ `0xDC00..0xE515`（`0xD9A6..0xFDFF` 仍余 `6,378 B`）。
-- **双挂钩点**：
-  1. `0x5822: LCALL 0x4244 → LCALL 0xDC00`（`~520 ms` 周期，执行 `ensure_init` → `anti_windup_manual` → `eval_fan_curve` → `process_mailbox` → `sync_status_regs`，消除 `GET_INFO(2)` 的 `±1%` 显示偏移）；
-  2. `0x05C6: LCALL 0xB050 → LCALL 0xE4D6`（`~5 ms` 主循环，仅执行 `ensure_init` → `process_mailbox` → `sync_status_regs` → `LJMP 0xB050`，空载仅 `65` 条指令）。
-- **新增 `anti_windup_manual`**：无论 `O4MF` 是否启用，在 `PMC2[0x30]` 手动接管且未触发真实高温保护（`40 <= PMC2[0x00] <= 115` 且 `PMC2[0x00] <= Temp 4 <= 115`）时，同步将 `0x9077 + ch` 与 `cur_duty[ch]` 跟踪为 `PMC2[0x19 + ch]`（忽略 `>100%` 异常值），彻底消除退出 FanControl / 刷新 / 关机时的风扇飙满。
-- **离线单测**：`1da` **7/7**、`1fa` **7/7**、`fan_curve_proto.py` **8/8** 全部通过；静态审计 `PUSH/POP` 配对平衡、ISR 使用 Bank 2（`PSW=0x10`）与主循环 Bank 0 隔离。
+联想原厂 EC 内置 SPI 透传更新通道：
+- 向 `PMC1` 命令口（`0x66`）写入 `0xDC` 后，EC 将 `0xFE00..0xFEFF` 映射至 Scratch SRAM（`SCAR0 0x1040..0x1042`），关中断进入透传循环并经 `0x62` 返回就绪字节 `0x33`。
+- 透传指令（写 `0x66`，读数据走 `0x62`）：`0x01` 初始化 SMFI Follow Mode、`0x02 <op>` 拉低 CS# 发首字节、`0x03 <byte>` 续发字节、`0x04` 读 1 字节、`0x05` 拉高 CS#、`0xFC` 置 `0x3B=0xAA` 软跳 `0x0200`、`0xFE` 看门狗硬复位。
+- 配套工具：[tools/ec_softflash_linux.py](../tools/ec_softflash_linux.py)。脚本仅擦写有差异的 `4 KB` 扇区，逐扇区校验并在退出前对完整 `128 KB` 回读执行 SHA-256 核验；不匹配时保持停留在 `0xFE00` 不退出。
 
-### 6.2 联想官方 `PMC1 0xDC → 0xFE00` 在线软刷通道
-反汇编 `O4MCT1DA` 确认官方 EC Flash 更新入口：
-- 主机向 `PMC1` 命令口（`0x66`）写入 **`0xDC`** → `0xBF26` → `0x2C41` → `0x2E0C(0xFE, 0x00, 0)` 将 `0xFE00..0xFEFF` 映射至 **IT8638E Scratch SRAM（`SCAR0 0x1040..0x1042`）** 并关中断进入 `0xFE00` 透传循环，经 `0x62` 返回就绪字节 **`0x33`**。
-- 命令集（均写 `0x66`，读数据走 `0x62`）：`0x01` 初始化 SMFI Follow Mode、`0x02 <op>` 拉低 CS# 发首字节、`0x03 <byte>` 续发字节、`0x04` 读 1 字节、`0x05` 拉高 CS#、`0xFC` 置 `0x3B=0xAA` 软跳 `0x0200`、`0xFE` 看门狗硬复位。
-- 配套工具：[tools/ec_softflash_linux.py](../tools/ec_softflash_linux.py)（仅擦写变更的 4 KB 扇区、逐扇区校验 + 全片 `128 KB` SHA-256 校验通过后再退出）。
-  - 实测仅擦写 4 个变更扇区（`0x00000`, `0x0D000`, `0x0E000`, `0x0F000`）耗时 **`0.59s`**，全片回读 `128 KB` 耗时 `1.68s` 且 SHA-256 `MATCH=True`。
-  - **注意**：`1DA` 使用 `0xFC` 软重启会跳过 `0x022A..0x027C` 冷启动初始化，导致 `0x5822` 暂停；软刷完成后需**断电冷启 EC 一次**（这也是 `1FA` 后来新增看门狗硬复位的原因）。
+> **注意**：`O4MCT1DA` 使用 `0xFC` 软重启会跳过冷启动初始化，导致 `0x5822` 周期任务暂停；在线软刷完成后请**彻底断电冷启 EC 一次**。
 
-### 6.3 EC v2 冷启动验证
+---
 
-在 Ubuntu 22.04 使用 [验证工具](../tools/verify_o4mf_linux.py) 实测，PING 往返 14.2–22.3 ms，64 字节上传、回读和提交共 510.5 ms。手动保持时三路占空比为 50%、100%、20%。错误 CRC 被拒绝，DISABLE 可恢复原厂控制。
+## 6. 测试与实机验证
+
+- **离线测试**：
+  - `python tools/fan_curve_proto.py --test`：8 项协议与参考模拟器测试全部通过。
+  - `python tools/o4mf_ec_patch.py --target 1da --test` / `--target 1fa --test`：各 7 项 8051 真实字节码仿真测试全部通过（含插值、EMA、滞后、斜率限幅、毛刺过滤、高温保护、防积分饱和、CRC 错误拒绝、`128 KB` 完整性与栈平衡）。
+- **Linux 实机验证**（[tools/verify_o4mf_linux.py](../tools/verify_o4mf_linux.py)）：
+  - `PING`、`GET_INFO(0/1/2)`、`BEGIN_WRITE` / `WRITE_CHUNK` / `READ_CHUNK` / `COMMIT` / `DISABLE`、错误 CRC 拒绝及手动模式防积分饱和均已在实机冷启动环境下通过验证。
