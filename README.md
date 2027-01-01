@@ -7,6 +7,8 @@ Native **FanControl** plugin for **Lenovo Legion T5-26AMR5** (拯救者 刃7000P
 
 无需修改 BIOS、无需刷写 EC、无需外接风扇控制器，通过 **PawnIO** + 主板 EC 原生 `PMC2` 手动接管开关，实现**零拔河、零回弹、全机箱 6 颗风扇转速读取 + 3 路独立自定义曲线控制**。
 
+如需在 BIOS 中设置风扇曲线，请参阅 [UEFI 自定义风扇曲线](docs/O4MF_INLINE.md)。该方案适用于 `O4MKT2EA` 和支持 O4MF 协议的 EC，保留原厂性能模式下拉框，可在“智能散热”页直接打开编辑器。仅使用 Windows 插件时无需修改固件。
+
 ---
 
 ## Why This Exists / 解决的问题

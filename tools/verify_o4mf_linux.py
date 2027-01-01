@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 import time
@@ -214,11 +215,43 @@ def make_test_curve(seq: int = 1) -> bytes:
     return bytes(buf)
 
 
+def check_policy(ec: EcClient, expected: str) -> bool:
+    """Inspect active RAM only. Never issue BEGIN_WRITE, COMMIT or DISABLE."""
+    ok, err, status, info = ec.send_cmd(CMD_GET_INFO, addr=1)
+    if not ok or err or ec.pmc2_rd(PMC2_MANUAL_MASK) & 7:
+        print("Cannot verify policy: mailbox error or manual fan override.")
+        return False
+    active = bool(status & 1)
+    print("Active policy:", "custom" if active else "stock")
+    if not active:
+        return expected == "stock" and info == bytes(4)
+    raw = bytearray()
+    for off in range(0, 64, 4):
+        ok, err, status, chunk = ec.send_cmd(CMD_READ_CHUNK, addr=off, length=4, data=b"\x00")
+        if not ok or err or not status & 1 or len(chunk) != 4:
+            return False
+        raw.extend(chunk)
+    if (raw[:5] != b"O4MF\x01" or crc8_smbus(raw[:63]) != raw[63] or not raw[6] & 1
+            or info != bytes([raw[5], raw[63], raw[7], raw[6]])):
+        return False
+    print("Active config SHA256:", hashlib.sha256(raw).hexdigest())
+    for ch in range(3):
+        start = 20 + 12 * ch
+        if raw[17+ch] > 6:
+            return False
+        print(f"FAN{ch+1} (C, %):", [(raw[i], raw[i+1])
+              for i in range(start, start + 2*raw[17+ch], 2)])
+    return expected == "custom"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify patched O4MCT1DA EC on Ubuntu 22.04 Live USB")
     parser.add_argument("--test-antiwindup", action="store_true", help="Hold FAN3 at 20%% for 6s then release and watch RPMs")
     parser.add_argument("--test-curve", action="store_true", help="Upload test O4MF curve, verify, hold 5s, then DISABLE")
+    parser.add_argument("--expect", choices=["custom", "stock"], help="Verify active EC policy without changing it")
     args = parser.parse_args()
+    if args.expect and (args.test_antiwindup or args.test_curve):
+        parser.error("--expect cannot be combined with tests that change the fan policy")
 
     if os.geteuid() != 0:
         print("ERROR: Please run with sudo (sudo python3 verify_o4mf_linux.py)")
@@ -246,8 +279,15 @@ def main() -> int:
         # 2. GET_INFO test
         ok, err, st, info0 = ec.send_cmd(CMD_GET_INFO, addr=0)
         print(f"GET_INFO(0): ok={ok}, err=0x{err:02X}, data={list(info0)} (expected [1, 3, 6, 64])")
+        if not ok or err or info0 != bytes([1, 3, 6, 64]):
+            return 3
         ok, err, st, info2 = ec.send_cmd(CMD_GET_INFO, addr=2)
+        if not ok or err or len(info2) != 4:
+            return 3
         print(f"GET_INFO(2): ok={ok}, err=0x{err:02X}, duties={list(info2[:3])}, raw_Temp4={info2[3]}C, filt_Temp={ec.pmc2_rd(MB_FILT_TEMP)}C")
+        if args.expect and not check_policy(ec, args.expect):
+            print("FAIL: expected policy could not be confirmed.")
+            return 4
 
         # 3. Optional anti-windup test
         if args.test_antiwindup:

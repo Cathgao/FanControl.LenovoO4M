@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT_H = ROOT / "uefi" / "build" / "ui_font.h"
 
 CJK_CHARS = (
-    "自定义风扇曲线"
+    "自定义风扇曲线速度返回确认"
     "原厂控制离线预览未检测连接补丁模式"
     "散热器后置顶前当前退出重启"
     "保护上限高温降温滞后滤波关快中稳慢"
@@ -71,7 +71,8 @@ def fmt_c_u8(name: str, vals: List[int], per_line: int = 24) -> str:
     return "\n".join(lines)
 
 
-def build_subset_font(name: str, chars: List[str], font: ImageFont.FreeTypeFont, h: int) -> Tuple[str, str]:
+def build_subset_font(name: str, chars: List[str], font: ImageFont.FreeTypeFont, h: int,
+                      compact: bool = False) -> Tuple[str, str]:
     atlas: List[int] = []
     rows: List[Tuple[int, str]] = []
     empty_warn: List[str] = []
@@ -93,6 +94,8 @@ def build_subset_font(name: str, chars: List[str], font: ImageFont.FreeTypeFont,
         if not any(data):
             empty_warn.append(ch)
         off = len(atlas)
+        if compact:
+            data = [((v + 42) // 85) * 85 for v in data]
         atlas.extend(data)
         rows.append((cp, f"  {{ 0x{cp:04X}u, {off}u, {gw}, {h}, {adv} }},"))
 
@@ -128,6 +131,14 @@ def main() -> None:
         "",
     ]
     OUT_H.write_text("\n".join(parts), encoding="utf-8")
+    # DXE uses only graph axis glyphs. Setup owns all other text.
+    table, pixels = build_subset_font("UI_FONT", sorted(set(" 0123456789°C%")), load_body_font(15), 20, True)
+    aliases = [f"#define UI_BFONT_{key} UI_FONT_{key}" for key in ("ALPHA", "GLYPHS", "COUNT", "H")]
+    OUT_H.with_name("dxe_font.h").write_text(
+        "\n".join([parts[4], table, pixels, *aliases, ""]), encoding="utf-8")
+    table, pixels = build_subset_font("UI_FONT", uniq_chars, load_body_font(15), 20, True)
+    OUT_H.with_name("drag_font.h").write_text(
+        "\n".join([parts[4], table, pixels, *aliases, ""]), encoding="utf-8")
     print(f"Generated {OUT_H} ({OUT_H.stat().st_size:,} bytes) | glyphs={len(uniq_chars)}")
 
 

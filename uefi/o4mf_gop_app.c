@@ -17,7 +17,16 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "o4mf_protocol.h"
+#if defined(O4MF_DRAG) || defined(O4MF_POPUP)
+#define O4MF_EMBEDDED
+#include "build/drag_font.h"
+#define EXIT_LABEL "返回"
+#elif defined(O4MF_DXE)
+#include "build/dxe_font.h"
+#else
 #include "build/ui_font.h"
+#define EXIT_LABEL "重启"
+#endif
 
 #define EFIAPI __attribute__((ms_abi))
 
@@ -36,6 +45,10 @@ typedef void    *EFI_EVENT;
 #define TRUE  1u
 #define FALSE 0u
 #define EFI_SUCCESS   0ull
+#define EFI_UNSUPPORTED      0x8000000000000003ull
+#define EFI_DEVICE_ERROR     0x8000000000000007ull
+#define EFI_OUT_OF_RESOURCES 0x8000000000000009ull
+#define EFI_NOT_FOUND        0x800000000000000Eull
 #define EFI_ERROR(s)  (((INTN)(s)) < 0)
 #define EfiLoaderData 2
 #define ByProtocol    2
@@ -66,10 +79,18 @@ typedef void    *EFI_EVENT;
 #define TAB_Y      60
 #define TAB_H      34
 
+#ifdef O4MF_DXE
+/* Dimensions of the native HII image, never a screen rectangle. */
+#define GX 52
+#define GY 18
+#define GW 704
+#define GH 176
+#else
 #define GX         68
 #define GY         112
 #define GW         868
 #define GH         264
+#endif
 
 #define CARDS_Y    408
 #define CARDS_H    40
@@ -207,13 +228,19 @@ typedef struct {
   void *RaiseTPL; void *RestoreTPL; void *AllocatePages; void *FreePages; void *GetMemoryMap;
   EFI_STATUS (EFIAPI *AllocatePool)(int PoolType, UINTN Size, void **Buffer);
   EFI_STATUS (EFIAPI *FreePool)(void *Buffer);
-  void *CreateEvent; void *SetTimer;
+  EFI_STATUS (EFIAPI *CreateEvent)(UINT32, UINTN, void (EFIAPI *)(EFI_EVENT, void *), void *, EFI_EVENT *);
+  void *SetTimer;
   EFI_STATUS (EFIAPI *WaitForEvent)(UINTN N, EFI_EVENT *Event, UINTN *Index);
-  void *SignalEvent; void *CloseEvent;
+  EFI_STATUS (EFIAPI *SignalEvent)(EFI_EVENT);
+  EFI_STATUS (EFIAPI *CloseEvent)(EFI_EVENT Event);
   EFI_STATUS (EFIAPI *CheckEvent)(EFI_EVENT Event);
-  void *InstallProtocolInterface; void *ReinstallProtocolInterface; void *UninstallProtocolInterface;
+  void *InstallProtocolInterface;
+  EFI_STATUS (EFIAPI *ReinstallProtocolInterface)(EFI_HANDLE, EFI_GUID *, void *, void *);
+  void *UninstallProtocolInterface;
   EFI_STATUS (EFIAPI *HandleProtocol)(EFI_HANDLE Handle, EFI_GUID *Protocol, void **Interface);
-  void *Reserved; void *RegisterProtocolNotify; void *LocateHandle;
+  void *Reserved;
+  EFI_STATUS (EFIAPI *RegisterProtocolNotify)(EFI_GUID *, EFI_EVENT, void **);
+  void *LocateHandle;
   void *LocateDevicePath; void *InstallConfigurationTable; void *LoadImage; void *StartImage;
   void *Exit; void *UnloadImage; void *ExitBootServices; void *GetNextMonotonicCount;
   EFI_STATUS (EFIAPI *Stall)(UINTN Microseconds);
@@ -223,7 +250,13 @@ typedef struct {
   EFI_STATUS (EFIAPI *LocateHandleBuffer)(int SearchType, EFI_GUID *Protocol, void *SearchKey,
                                           UINTN *NoHandles, EFI_HANDLE **Buffer);
   EFI_STATUS (EFIAPI *LocateProtocol)(EFI_GUID *Protocol, void *Registration, void **Interface);
+  EFI_STATUS (EFIAPI *InstallMultipleProtocolInterfaces)(EFI_HANDLE *Handle, ...);
+  EFI_STATUS (EFIAPI *UninstallMultipleProtocolInterfaces)(EFI_HANDLE Handle, ...);
+  void *CalculateCrc32; void *CopyMem; void *SetMem;
+  EFI_STATUS (EFIAPI *CreateEventEx)(UINT32 Type, UINTN Tpl,
+    void (EFIAPI *Notify)(EFI_EVENT, void *), void *Context, EFI_GUID *Group, EFI_EVENT *Event);
 } EFI_BOOT_SERVICES;
+_Static_assert(offsetof(EFI_BOOT_SERVICES, CreateEventEx) == 0x170, "x64 boot services layout");
 
 typedef struct {
   EFI_TABLE_HEADER Hdr;
@@ -235,13 +268,18 @@ typedef struct {
   EFI_BOOT_SERVICES *BootServices;
 } EFI_SYSTEM_TABLE;
 
+#ifndef O4MF_DXE
 static EFI_GUID gEfiGraphicsOutputProtocolGuid = {
   0x9042a9deu, 0x23dcu, 0x4a38u, { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a }
 };
 static EFI_GUID gEfiSimplePointerProtocolGuid = {
   0x31878c87u, 0x0b75u, 0x11d5u, { 0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d }
 };
+#endif
+#ifndef O4MF_PREVIEW
 static EFI_GUID gLenovoO4mFanCurveGuid = LENOVO_O4M_FAN_CURVE_GUID;
+
+#endif
 
 void *memset(void *dst, int c, size_t n) {
   uint8_t *p = (uint8_t *)dst;
@@ -255,6 +293,8 @@ void *memcpy(void *dst, const void *src, size_t n) {
   return dst;
 }
 
+#ifndef O4MF_PREVIEW
+#ifndef O4MF_TEST
 static inline void outb(uint16_t port, uint8_t val) {
   __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
 }
@@ -264,9 +304,8 @@ static inline uint8_t inb(uint16_t port) {
   return v;
 }
 
-/* -------------------------------------------------------------------------
- * IT8638E PMC2 discovery & O4MF mailbox client (2000ms timeout for v1/v2)
- * ------------------------------------------------------------------------- */
+#endif
+/* IT8638E PMC2 discovery and O4MF mailbox client. */
 typedef struct {
   BOOLEAN Present;
   BOOLEAN PatchedEc;
@@ -275,6 +314,11 @@ typedef struct {
   UINT8   Seq;
 } EC_CTX;
 
+#ifdef O4MF_TEST
+static BOOLEAN discover_it8638_pmc2(EC_CTX *);
+static BOOLEAN pmc2_rd(EFI_BOOT_SERVICES *, EC_CTX *, uint8_t, uint8_t *);
+static BOOLEAN pmc2_wr(EFI_BOOT_SERVICES *, EC_CTX *, uint8_t, uint8_t);
+#else
 static uint8_t sio_rd(uint8_t r) { outb(0x2E, r); return inb(0x2F); }
 static void    sio_wr(uint8_t r, uint8_t v) { outb(0x2E, r); outb(0x2F, v); }
 
@@ -290,7 +334,7 @@ static BOOLEAN discover_it8638_pmc2(EC_CTX *ctx) {
   uint16_t b2 = (uint16_t)(((uint16_t)sio_rd(0x62) << 8) | sio_rd(0x63));
   sio_wr(0x07, orig);
   sio_wr(0x02, 0x02);
-  if (!(en & 1u) || !b1 || !b2) return FALSE;
+  if (!(en & 1u) || !b1 || !b2 || b1 == b2 || b1 == 0xffff || b2 == 0xffff) return FALSE;
   ctx->Present = TRUE;
   ctx->DataPort = b1;
   ctx->CmdPort = b2;
@@ -324,6 +368,8 @@ static BOOLEAN pmc2_wr(EFI_BOOT_SERVICES *bs, EC_CTX *c, uint8_t off, uint8_t v)
   return TRUE;
 }
 
+#endif
+
 static BOOLEAN o4mf_cmd(EFI_BOOT_SERVICES *bs, EC_CTX *ctx, uint8_t cmd, uint8_t addr, uint8_t len,
                         const uint8_t in[4], uint8_t out[4], uint8_t *err_out, uint8_t *st_out) {
   uint8_t seq = (ctx->Seq >= 255u) ? 1u : (uint8_t)(ctx->Seq + 1u);
@@ -334,17 +380,14 @@ static BOOLEAN o4mf_cmd(EFI_BOOT_SERVICES *bs, EC_CTX *ctx, uint8_t cmd, uint8_t
   }
   if (!pmc2_wr(bs, ctx, O4MF_MB_SEQ, seq) || !pmc2_wr(bs, ctx, O4MF_MB_CMD, cmd)) return FALSE;
 
-  uint8_t ack = 0, cmd_reg = 0;
-  /* Up to 2000 ms timeout (EC v2 typically replies in ~14 ms, v1 in ~520 ms) */
-  for (int r = 0; r < 2000; r++) {
+  uint8_t ack, cmd_reg;
+  for (int r = 0; ; r++) {
+    if (r >= 2000) return FALSE;
     bs->Stall(1000);
-    if (pmc2_rd(bs, ctx, O4MF_MB_ACK_SEQ, &ack) &&
-        pmc2_rd(bs, ctx, O4MF_MB_CMD, &cmd_reg) &&
-        ack == seq && !cmd_reg) {
-      break;
-    }
+    if (!pmc2_rd(bs, ctx, O4MF_MB_ACK_SEQ, &ack) ||
+        !pmc2_rd(bs, ctx, O4MF_MB_CMD, &cmd_reg)) return FALSE;
+    if (ack == seq && !cmd_reg) break;
   }
-  if (ack != seq || cmd_reg) return FALSE;
   if (out) {
     for (uint8_t i = 0; i < 4; i++) {
       if (!pmc2_rd(bs, ctx, (uint8_t)(O4MF_MB_DATA0 + i), &out[i])) return FALSE;
@@ -364,6 +407,24 @@ static BOOLEAN o4mf_ping(EFI_BOOT_SERVICES *bs, EC_CTX *ctx) {
   }
   ctx->PatchedEc = (err == O4MF_ERR_OK);
   return ctx->PatchedEc;
+}
+
+static BOOLEAN connect_ec(EFI_BOOT_SERVICES *bs, EC_CTX *ec) {
+  uint8_t cmd, info[4], err;
+  if (!discover_it8638_pmc2(ec) ||
+      !pmc2_rd(bs, ec, O4MF_MB_CMD, &cmd) || cmd ||
+      !pmc2_rd(bs, ec, O4MF_MB_ACK_SEQ, &ec->Seq) || !o4mf_ping(bs, ec)) return FALSE;
+  ec->PatchedEc = o4mf_cmd(bs, ec, O4MF_CMD_GET_INFO, 0, 0, NULL, info, &err, NULL) &&
+                  !err && info[0] == O4MF_PROTO_VERSION && info[1] == O4MF_MAX_CHANNELS &&
+                  info[2] == O4MF_MAX_POINTS && info[3] == O4MF_CFG_SIZE;
+  return ec->PatchedEc;
+}
+
+static BOOLEAN disable_ec(EFI_BOOT_SERVICES *bs, EC_CTX *ec) {
+  uint8_t err, st;
+  return ec->PatchedEc &&
+         o4mf_cmd(bs, ec, O4MF_CMD_DISABLE, 0, 0, NULL, NULL, &err, &st) &&
+         err == O4MF_ERR_OK && !(st & O4MF_ST_ACTIVE_VALID);
 }
 
 static BOOLEAN o4mf_upload_commit(EFI_BOOT_SERVICES *bs, EC_CTX *ctx, const O4MF_CONFIG *cfg) {
@@ -395,6 +456,8 @@ static BOOLEAN o4mf_upload_commit(EFI_BOOT_SERVICES *bs, EC_CTX *ctx, const O4MF
          err == O4MF_ERR_OK && (st & O4MF_ST_ACTIVE_VALID);
 }
 
+#endif
+
 /* -------------------------------------------------------------------------
  * UI State & Theme (auto-adapts contrast to underlying screen luminance)
  * ------------------------------------------------------------------------- */
@@ -415,8 +478,6 @@ typedef struct {
   uint8_t ec_raw_temp;
   uint8_t ec_filt_temp;
   uint8_t ec_crit_limit; /* raw PMC2[0x00], 0 if unknown */
-  uint16_t scr_w;
-  uint16_t scr_h;
   uint8_t status_kind;
   const char *msg;
 } UI_STATE;
@@ -429,7 +490,6 @@ typedef struct {
   COL text_muted;
   COL accent;
   COL accent_fill;
-  COL accent_soft;
   COL accent_text;
   COL border;
   COL border_subtle;
@@ -449,7 +509,6 @@ static void make_theme(UI_THEME *th, BOOLEAN light_bg) {
     th->text_muted    = (COL){  86,  98, 116, 255 };
     th->accent        = (COL){  10,  86, 166, 255 };
     th->accent_fill   = (COL){  10,  86, 166, 240 };
-    th->accent_soft   = (COL){  10,  86, 166,  38 };
     th->accent_text   = (COL){ 255, 255, 255, 255 };
     th->border        = (COL){  30,  48,  72,  95 };
     th->border_subtle = (COL){  30,  48,  72,  52 };
@@ -465,7 +524,6 @@ static void make_theme(UI_THEME *th, BOOLEAN light_bg) {
     th->text_muted    = (COL){ 156, 170, 190, 255 };
     th->accent        = (COL){  66, 153, 255, 255 };
     th->accent_fill   = (COL){  37, 112, 212, 240 };
-    th->accent_soft   = (COL){  66, 153, 255,  44 };
     th->accent_text   = (COL){ 255, 255, 255, 255 };
     th->border        = (COL){ 214, 226, 242,  95 };
     th->border_subtle = (COL){ 214, 226, 242,  48 };
@@ -478,6 +536,7 @@ static void make_theme(UI_THEME *th, BOOLEAN light_bg) {
   }
 }
 
+#ifndef O4MF_DXE
 static uint8_t effective_crit_max(const UI_STATE *ui) {
   if (ui->ec_connected && ui->ec_crit_limit >= 60 && ui->ec_crit_limit <= 105) {
     return ui->ec_crit_limit;
@@ -494,6 +553,7 @@ static uint8_t effective_crit_temp(const O4MF_CONFIG *cfg, const UI_STATE *ui) {
   return c;
 }
 
+#endif
 /* -------------------------------------------------------------------------
  * Transparent RGBA overlay renderer (0xAARRGGBB, straight alpha)
  * ------------------------------------------------------------------------- */
@@ -556,6 +616,7 @@ static void fb_rect(O4MF_RGBA_FB *fb, int x, int y, int w, int h, COL fill, COL 
   }
 }
 
+#ifndef O4MF_DXE
 static int in_rr(int px, int py, int w, int h, int rad) {
   int cx = (px < rad) ? rad : (px >= w - rad ? w - rad - 1 : px);
   int cy = (py < rad) ? rad : (py >= h - rad ? h - rad - 1 : py);
@@ -576,6 +637,7 @@ static void fb_rr(O4MF_RGBA_FB *fb, int x, int y, int w, int h, int rad, COL fil
   }
 }
 
+#endif
 /* Integer anti-aliased circle (smooth node edges) */
 static void fb_circle_aa(O4MF_RGBA_FB *fb, int cx, int cy, int rad, COL c) {
   int r1 = rad + 1;
@@ -666,16 +728,6 @@ static void fb_line_aa(O4MF_RGBA_FB *fb, int x0, int y0, int x1, int y1, int hal
   }
 }
 
-static void fb_vdashed(O4MF_RGBA_FB *fb, int x, int y0, int y1, int dash, int gap, COL c) {
-  int period = dash + gap;
-  for (int y = y0; y <= y1; y++) {
-    if (((y - y0) % period) < dash) {
-      rgba_blend_c(fb, x, y, c);
-      rgba_blend_c(fb, x + 1, y, c);
-    }
-  }
-}
-
 static uint32_t next_utf8(const char **p) {
   const uint8_t *s = (const uint8_t *)*p;
   if (!*s) return 0;
@@ -733,6 +785,7 @@ static int fb_text(O4MF_RGBA_FB *fb, int x, int y, const char *s, COL c, int bol
   return cx - x;
 }
 
+#ifndef O4MF_DXE
 static void fb_text_center(O4MF_RGBA_FB *fb, int rx, int ry, int rw, int rh,
                            const char *s, COL c, int bold) {
   int tw = measure_text(s, bold);
@@ -753,6 +806,7 @@ static void draw_stepper_btn(O4MF_RGBA_FB *fb, int x, int y, int w, int h,
   if (is_plus) fb_fill(fb, cx - 1, cy - 5, 2, 10, fg);
 }
 
+#endif
 static char *append_str(char *dst, const char *s) {
   while (*s) *dst++ = *s++;
   *dst = '\0';
@@ -767,17 +821,6 @@ static char *append_u8(char *dst, uint8_t v) {
   return dst;
 }
 
-static char *append_u32(char *dst, uint32_t v) {
-  char tmp[12];
-  int n = 0;
-  if (v == 0u) { *dst++ = '0'; *dst = '\0'; return dst; }
-  while (v > 0u) { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; }
-  while (n > 0) *dst++ = tmp[--n];
-  *dst = '\0';
-  return dst;
-}
-
-static void fmt_u8(char *buf, uint8_t v) { append_u8(buf, v); }
 
 /* -------------------------------------------------------------------------
  * Per-channel factory-style defaults (matches fan_curve_proto.py)
@@ -826,6 +869,109 @@ static void load_defaults(O4MF_CONFIG *cfg) {
   O4mfFinalizeCrc(cfg);
 }
 
+#ifdef O4MF_POPUP
+static void vertical_guide(O4MF_RGBA_FB *fb, int x, int dash, int gap, COL color) {
+  for (int y = GY + 2; y < GY + GH - 1; y += dash + gap)
+    fb_fill(fb, x, y, 2, y + dash < GY + GH ? dash : GY + GH - y - 1, color);
+}
+#endif
+
+static void draw_plot(O4MF_RGBA_FB *fb, const O4MF_CONFIG *cfg,
+                      const UI_STATE *ui, const UI_THEME *th) {
+  char buf[24];
+  char *q;
+  /* Shared unfilled plot for the HII image and the standalone application. */
+  fb_rect(fb, GX, GY, GW, GH, (COL){ 0, 0, 0, 0 }, th->border);
+
+  for (int d = 0; d <= 100; d += 20) {
+    int y = GY + GH - (d * GH) / 100;
+    if (d > 0 && d < 100) fb_fill(fb, GX + 1, y, GW - 2, 1, th->grid);
+    append_str(append_u8(buf, (uint8_t)d), "%");
+    int tw = measure_text(buf, 0);
+    fb_text(fb, GX - tw - 10, y - 10, buf, th->text_muted, 0);
+  }
+  for (int t = TEMP_MIN_C; t <= TEMP_MAX_C; t += 10) {
+    int x = GX + ((t - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
+    if (t > TEMP_MIN_C && t < TEMP_MAX_C) fb_fill(fb, x, GY + 1, 1, GH - 2, th->grid);
+    q = append_u8(buf, (uint8_t)t);
+    if (t == TEMP_MAX_C) append_str(q, "°C");
+    int tw = measure_text(buf, 0);
+#ifdef O4MF_POPUP
+    if (x + (tw+1)/2 > PANEL_W - 8) x = PANEL_W - 8 - (tw+1)/2;
+#endif
+    fb_text(fb, x - tw / 2, GY + GH + 8, buf, th->text_muted, 0);
+  }
+
+  uint8_t ch = ui->ch;
+  uint8_t np = cfg->PointCount[ch];
+#ifdef O4MF_POPUP
+  int crit = effective_crit_temp(cfg, ui);
+  if (crit >= TEMP_MIN_C && crit <= TEMP_MAX_C) {
+    int x = GX + (crit - TEMP_MIN_C) * GW / (TEMP_MAX_C - TEMP_MIN_C);
+    vertical_guide(fb, x, 6, 4, th->danger);
+    append_str(append_u8(append_str(buf, "保护 "), crit), "°");
+    int tw = measure_text(buf, 1);
+    fb_text(fb, x + tw + 12 < GX + GW ? x + 8 : x - tw - 8, GY + GH - 26, buf, th->danger, 1);
+  }
+#endif
+  /* Smooth anti-aliased linear curve segments (drawn directly between points) */
+  if (np >= 2) {
+    int t_first = cfg->Points[ch][0].TempC;
+    int d_first = cfg->Points[ch][0].DutyPct;
+    int x_first = GX + ((t_first - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
+    int y_first = GY + GH - (d_first * GH) / 100;
+    if (x_first > GX) {
+      fb_line_aa(fb, GX, y_first, x_first, y_first, 20, th->accent);
+    }
+    for (uint8_t i = 0; i < (uint8_t)(np - 1u); i++) {
+      int t0 = cfg->Points[ch][i].TempC, d0 = cfg->Points[ch][i].DutyPct;
+      int t1 = cfg->Points[ch][i + 1u].TempC, d1 = cfg->Points[ch][i + 1u].DutyPct;
+      int x0 = GX + ((t0 - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
+      int y0 = GY + GH - (d0 * GH) / 100;
+      int x1 = GX + ((t1 - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
+      int y1 = GY + GH - (d1 * GH) / 100;
+      fb_line_aa(fb, x0, y0, x1, y1, 20, th->accent);
+    }
+    int t_last = cfg->Points[ch][np - 1u].TempC;
+    int d_last = cfg->Points[ch][np - 1u].DutyPct;
+    int x_last = GX + ((t_last - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
+    int y_last = GY + GH - (d_last * GH) / 100;
+    if (x_last < GX + GW) {
+      fb_line_aa(fb, x_last, y_last, GX + GW, y_last, 20, th->accent);
+    }
+  }
+
+#ifdef O4MF_POPUP
+  int temp = ui->ec_active && ui->ec_filt_temp != 0xff ? ui->ec_filt_temp : ui->ec_raw_temp;
+  if (ui->have_telemetry && temp >= TEMP_MIN_C && temp <= TEMP_MAX_C && ui->ec_duty[ch] <= 100) {
+    int x = GX + (temp - TEMP_MIN_C) * GW / (TEMP_MAX_C - TEMP_MIN_C);
+    COL guide = th->ok;
+    guide.a = 150;
+    vertical_guide(fb, x, 3, 5, guide);
+    fb_circle_aa(fb, x, GY + GH - ui->ec_duty[ch] * GH / 100, 4, th->ok);
+  }
+#endif
+  /* Control point nodes */
+  for (uint8_t i = 0; i < np; i++) {
+    int t = cfg->Points[ch][i].TempC;
+    int d = cfg->Points[ch][i].DutyPct;
+    if (t < TEMP_MIN_C) t = TEMP_MIN_C;
+    if (t > TEMP_MAX_C) t = TEMP_MAX_C;
+    int nx = GX + ((t - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
+    int ny = GY + GH - (d * GH) / 100;
+    if (i == ui->sel) {
+      COL halo = th->accent; halo.a = 80;
+      fb_circle_aa(fb, nx, ny, 12, halo);
+      fb_circle_aa(fb, nx, ny, 7, th->accent);
+      fb_circle_aa(fb, nx, ny, 3, th->dot_inner);
+    } else {
+      fb_circle_aa(fb, nx, ny, 6, th->accent);
+      fb_circle_aa(fb, nx, ny, 2, th->dot_inner);
+    }
+  }
+}
+
+#ifndef O4MF_DXE
 /* -------------------------------------------------------------------------
  * Reusable transparent fan curve overlay renderer
  * (Zero opaque backdrop — drops directly over any UEFI screen buffer)
@@ -843,7 +989,16 @@ static void o4mf_render_overlay(O4MF_RGBA_FB *fb, const O4MF_CONFIG *cfg,
   rgba_clear(fb);
 
   /* --- Header bar --- */
+#ifdef O4MF_DRAG
+  fb_text(fb, 24, HDR_Y + 6, "鼠标拖拽    ·    ←→ 选点    ↑↓ 占空比    +/- 温度", th->text_muted, 0);
+#elif defined(O4MF_POPUP)
+  fb_fill(fb, 0, 0, PANEL_W, PANEL_H, th->light_bg ? (COL){250,251,252,255} : (COL){21,30,43,255});
+  fb_fill(fb, 0, 0, PANEL_W, 3, th->accent);
+  fb_rect(fb, 0, 0, PANEL_W, PANEL_H, (COL){0}, th->border_subtle);
   fb_text(fb, 24, HDR_Y + 6, "自定义风扇曲线", th->text, 1);
+#else
+  fb_text(fb, 24, HDR_Y + 6, "自定义风扇速度", th->text, 1);
+#endif
 
   /* EC mode badge */
   COL badge_dot = th->warn;
@@ -854,7 +1009,11 @@ static void o4mf_render_overlay(O4MF_RGBA_FB *fb, const O4MF_CONFIG *cfg,
       badge_txt = "高温保护中";
     } else if (ui->ec_active) {
       badge_dot = th->accent;
+#ifdef O4MF_POPUP
       badge_txt = "自定义曲线运行中";
+#else
+      badge_txt = "自定义速度运行中";
+#endif
     } else {
       badge_dot = th->ok;
       badge_txt = "原厂控制逻辑";
@@ -864,9 +1023,13 @@ static void o4mf_render_overlay(O4MF_RGBA_FB *fb, const O4MF_CONFIG *cfg,
   fb_circle_aa(fb, BADGE_X + 16, HDR_Y + 17, 4, badge_dot);
   fb_text(fb, BADGE_X + 28, HDR_Y + 7, badge_txt, th->text, 0);
 
-  /* Reboot button */
+  /* Exit button */
   fb_rr(fb, EXIT_X, HDR_Y + 2, EXIT_W, 30, 5, th->widget_tint, th->border);
-  fb_text_center(fb, EXIT_X, HDR_Y + 2, EXIT_W, 30, "重启 [ESC]", th->text, 0);
+#ifdef O4MF_DRAG
+  fb_text_center(fb, EXIT_X, HDR_Y + 2, EXIT_W, 30, "← 返回", th->accent, 0);
+#else
+  fb_text_center(fb, EXIT_X, HDR_Y + 2, EXIT_W, 30, EXIT_LABEL " [ESC]", th->text, 0);
+#endif
 
   /* Subtle header hairline */
   fb_fill(fb, 24, HDR_Y + HDR_H + 4, PANEL_W - 48, 1, th->border_subtle);
@@ -896,114 +1059,11 @@ static void o4mf_render_overlay(O4MF_RGBA_FB *fb, const O4MF_CONFIG *cfg,
     fb_text(fb, GX + GW - tw, TAB_Y + 7, buf, th->text_muted, 0);
   }
 
-  /* --- Fan curve plot (transparent interior!) --- */
-  fb_rect(fb, GX, GY, GW, GH, (COL){ 0, 0, 0, 0 }, th->border);
-
-  for (int d = 0; d <= 100; d += 20) {
-    int y = GY + GH - (d * GH) / 100;
-    if (d > 0 && d < 100) fb_fill(fb, GX + 1, y, GW - 2, 1, th->grid);
-    fmt_u8(buf, (uint8_t)d);
-    int tw = measure_text(buf, 0);
-    fb_text(fb, GX - tw - 10, y - 10, buf, th->text_muted, 0);
-  }
-  for (int t = TEMP_MIN_C; t <= TEMP_MAX_C; t += 10) {
-    int x = GX + ((t - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-    if (t > TEMP_MIN_C && t < TEMP_MAX_C) fb_fill(fb, x, GY + 1, 1, GH - 2, th->grid);
-    q = append_u8(buf, (uint8_t)t);
-    if (t == TEMP_MAX_C) append_str(q, "°C");
-    int tw = measure_text(buf, 0);
-    fb_text(fb, x - tw / 2, GY + GH + 8, buf, th->text_muted, 0);
-  }
-
-  /* Soft translucent fill beneath curve (linear interpolation only) */
-  uint8_t ch = ui->ch;
-  uint8_t np = cfg->PointCount[ch];
-  for (int px_x = GX + 1; px_x < GX + GW - 1; px_x++) {
-    int t = TEMP_MIN_C + ((px_x - GX) * (TEMP_MAX_C - TEMP_MIN_C)) / GW;
-    uint8_t d = O4mfEvalCurve(cfg->Points[ch], np, (uint8_t)t, 1u);
-    int cy = GY + GH - (d * GH) / 100;
-    if (cy < GY + 1) cy = GY + 1;
-    for (int py = cy; py < GY + GH - 1; py++) {
-      rgba_blend_c(fb, px_x, py, th->accent_soft);
-    }
-  }
-
-  /* Critical over-temp vertical dashed line */
-  uint8_t eff_crit = effective_crit_temp(cfg, ui);
-  if (eff_crit >= TEMP_MIN_C && eff_crit <= TEMP_MAX_C) {
-    int rx = GX + ((eff_crit - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-    fb_vdashed(fb, rx, GY + 2, GY + GH - 2, 6, 4, th->danger);
-    q = append_str(buf, "保护 ");
-    q = append_u8(q, eff_crit);
-    append_str(q, "°");
-    int tw = measure_text(buf, 1);
-    int lx = (rx + 8 + tw < GX + GW - 4) ? (rx + 8) : (rx - tw - 8);
-    fb_text(fb, lx, GY + GH - 26, buf, th->danger, 1);
-  }
-
-  /* Smooth anti-aliased linear curve segments (drawn directly between points) */
-  if (np >= 2) {
-    int t_first = cfg->Points[ch][0].TempC;
-    int d_first = cfg->Points[ch][0].DutyPct;
-    int x_first = GX + ((t_first - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-    int y_first = GY + GH - (d_first * GH) / 100;
-    if (x_first > GX) {
-      fb_line_aa(fb, GX, y_first, x_first, y_first, 20, th->accent);
-    }
-    for (uint8_t i = 0; i < (uint8_t)(np - 1u); i++) {
-      int t0 = cfg->Points[ch][i].TempC, d0 = cfg->Points[ch][i].DutyPct;
-      int t1 = cfg->Points[ch][i + 1u].TempC, d1 = cfg->Points[ch][i + 1u].DutyPct;
-      int x0 = GX + ((t0 - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-      int y0 = GY + GH - (d0 * GH) / 100;
-      int x1 = GX + ((t1 - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-      int y1 = GY + GH - (d1 * GH) / 100;
-      fb_line_aa(fb, x0, y0, x1, y1, 20, th->accent);
-    }
-    int t_last = cfg->Points[ch][np - 1u].TempC;
-    int d_last = cfg->Points[ch][np - 1u].DutyPct;
-    int x_last = GX + ((t_last - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-    int y_last = GY + GH - (d_last * GH) / 100;
-    if (x_last < GX + GW) {
-      fb_line_aa(fb, x_last, y_last, GX + GW, y_last, 20, th->accent);
-    }
-  }
-
-  /* Optional live temperature dot on curve */
-  if (ui->have_telemetry) {
-    int lt = (ui->ec_active && ui->ec_filt_temp != 0xFFu)
-      ? ui->ec_filt_temp
-      : ui->ec_raw_temp;
-    if (lt >= TEMP_MIN_C && lt <= TEMP_MAX_C) {
-      int lx = GX + ((lt - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-      int ld = ui->ec_duty[ch];
-      int ly = GY + GH - (ld * GH) / 100;
-      COL live_col = th->ok;
-      live_col.a = 150;
-      fb_vdashed(fb, lx, GY + 2, GY + GH - 2, 3, 5, live_col);
-      fb_circle_aa(fb, lx, ly, 4, th->ok);
-    }
-  }
-
-  /* Control point nodes */
-  for (uint8_t i = 0; i < np; i++) {
-    int t = cfg->Points[ch][i].TempC;
-    int d = cfg->Points[ch][i].DutyPct;
-    if (t < TEMP_MIN_C) t = TEMP_MIN_C;
-    if (t > TEMP_MAX_C) t = TEMP_MAX_C;
-    int nx = GX + ((t - TEMP_MIN_C) * GW) / (TEMP_MAX_C - TEMP_MIN_C);
-    int ny = GY + GH - (d * GH) / 100;
-    if (i == ui->sel) {
-      COL halo = th->accent; halo.a = 80;
-      fb_circle_aa(fb, nx, ny, 12, halo);
-      fb_circle_aa(fb, nx, ny, 7, th->accent);
-      fb_circle_aa(fb, nx, ny, 3, th->dot_inner);
-    } else {
-      fb_circle_aa(fb, nx, ny, 6, th->accent);
-      fb_circle_aa(fb, nx, ny, 2, th->dot_inner);
-    }
-  }
+  draw_plot(fb, cfg, ui, th);
 
   /* --- Control point cards (P1..P5) --- */
+  uint8_t ch = ui->ch, np = cfg->PointCount[ch];
+  uint8_t eff_crit = effective_crit_temp(cfg, ui);
   int card_gap = 10;
   int card_w = (GW - (np - 1) * card_gap) / np;
   for (uint8_t i = 0; i < np; i++) {
@@ -1070,17 +1130,13 @@ static void o4mf_render_overlay(O4MF_RGBA_FB *fb, const O4MF_CONFIG *cfg,
   fb_rr(fb, RST_X, ACT_Y, RST_W, ACT_H, 5, th->widget_tint, th->border);
   fb_text_center(fb, RST_X, ACT_Y, RST_W, ACT_H, "恢复默认 [R]", th->text, 0);
 
-  /* --- Compact hotkey hint line + active GOP resolution tag --- */
+#ifndef O4MF_DRAG
+  /* Keep the full keyboard legend in the centered window. */
   fb_text(fb, GX, HINT_Y,
-          "1-3 切换通道   ←→ 选点   ↑↓ 占空比(±5%)   +/- 温度(±1°)   S 保存应用   R 恢复原厂   ESC 重启",
+          "1-3 切换通道   ←→ 选点   ↑↓ 占空比(±5%)   +/- 温度(±1°)   S 保存应用   R 恢复原厂   ESC " EXIT_LABEL,
           th->text_muted, 0);
-  if (ui->scr_w && ui->scr_h) {
-    q = append_u32(buf, ui->scr_w);
-    q = append_str(q, "x");
-    append_u32(q, ui->scr_h);
-    int rw = measure_text(buf, 0);
-    fb_text(fb, GX + GW - rw, HINT_Y, buf, th->text_muted, 0);
-  }
+
+#endif
 }
 
 /* -------------------------------------------------------------------------
@@ -1127,6 +1183,7 @@ static uint8_t calc_bg_luma(const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *bg, int sw, int
   return cnt ? (uint8_t)(sum / cnt) : 0u;
 }
 
+#ifndef O4MF_EMBEDDED
 /* Prefer native 16:9 / high-res GOP mode when firmware left us in low-res 4:3
    (e.g. 800x600 or 1024x768). Never touch mode if caller is already >= 1280x720
    so embedded official UEFI screens remain completely untouched behind us. */
@@ -1145,7 +1202,7 @@ static int score_gop_mode(int w, int h) {
   return -1;
 }
 
-static void select_best_gop_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
+static void select_best_gop_mode(EFI_BOOT_SERVICES *bs, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
   if (!gop || !gop->QueryMode || !gop->SetMode || !gop->Mode || !gop->Mode->Info) return;
   int cur_w = (int)gop->Mode->Info->HorizontalResolution;
   int cur_h = (int)gop->Mode->Info->VerticalResolution;
@@ -1159,6 +1216,7 @@ static void select_best_gop_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = NULL;
     if (EFI_ERROR(gop->QueryMode(gop, m, &sz, &info)) || !info) continue;
     int score = score_gop_mode((int)info->HorizontalResolution, (int)info->VerticalResolution);
+    bs->FreePool(info);
     if (score > best_score) {
       best_score = score;
       best = m;
@@ -1169,6 +1227,7 @@ static void select_best_gop_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
   }
 }
 
+#endif
 /* Premultiplied-alpha bilinear sample from straight-alpha 0xAARRGGBB overlay */
 static uint32_t sample_overlay_bilinear(const O4MF_RGBA_FB *ov, int x_q8, int y_q8) {
   int max_x = (ov->w - 1) << 8;
@@ -1222,6 +1281,9 @@ static uint32_t sample_overlay_bilinear(const O4MF_RGBA_FB *ov, int x_q8, int y_
   return (oa << 24) | (or_ << 16) | (og_ << 8) | ob_;
 }
 
+#ifdef O4MF_DRAG
+#include "o4mf_pane.h"
+#endif
 static void present_overlay(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
                             const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *bg,
                             EFI_GRAPHICS_OUTPUT_BLT_PIXEL *comp,
@@ -1229,19 +1291,22 @@ static void present_overlay(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
                             int sw, int sh, int ox, int oy, int dw, int dh,
                             int has_mouse, int mx, int my) {
   memcpy(comp, bg, (size_t)sw * (size_t)sh * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+#ifdef O4MF_DRAG
+  cover_pane(comp,sw);
+#endif
   int is_1to1 = (dw == ov->w && dh == ov->h);
-  int step_x_q8 = (dw > 1) ? (((ov->w - 1) << 8) / (dw - 1)) : 0;
-  int step_y_q8 = (dh > 1) ? (((ov->h - 1) << 8) / (dh - 1)) : 0;
+  int step_x_q16 = dw>1 ? ((ov->w-1)<<16)/(dw-1) : 0;
+  int step_y_q16 = dh>1 ? ((ov->h-1)<<16)/(dh-1) : 0;
   for (int dy = 0; dy < dh; dy++) {
     int sy_screen = oy + dy;
     if ((unsigned)sy_screen >= (unsigned)sh) continue;
     const uint32_t *srow = is_1to1 ? &ov->px[dy * ov->w] : NULL;
-    int sy_q8 = dy * step_y_q8;
+    int sy_q8 = (dy * step_y_q16) >> 8;
     EFI_GRAPHICS_OUTPUT_BLT_PIXEL *drow = &comp[sy_screen * sw];
     for (int dx = 0; dx < dw; dx++) {
       int sx_screen = ox + dx;
       if ((unsigned)sx_screen >= (unsigned)sw) continue;
-      uint32_t fg = is_1to1 ? srow[dx] : sample_overlay_bilinear(ov, dx * step_x_q8, sy_q8);
+      uint32_t fg = is_1to1 ? srow[dx] : sample_overlay_bilinear(ov, (dx * step_x_q16) >> 8, sy_q8);
       uint32_t a = (fg >> 24) & 0xFFu;
       if (!a) continue;
       uint32_t r = (fg >> 16) & 0xFFu;
@@ -1263,9 +1328,11 @@ static void present_overlay(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
   gop->Blt(gop, comp, EfiBltBufferToVideo, 0, 0, 0, 0, (UINTN)sw, (UINTN)sh, 0);
 }
 
+#endif
 /* -------------------------------------------------------------------------
  * Actions & EC telemetry sync
  * ------------------------------------------------------------------------- */
+#ifndef O4MF_PREVIEW
 static void ec_poll_status(EFI_BOOT_SERVICES *bs, EC_CTX *ec, UI_STATE *ui) {
   if (!ec->PatchedEc) return;
   uint8_t crit = 0;
@@ -1286,66 +1353,67 @@ static void ec_poll_status(EFI_BOOT_SERVICES *bs, EC_CTX *ec, UI_STATE *ui) {
   }
 }
 
+#define CURVE_ATTRS (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS)
+#define CURVE_VAR LENOVO_O4M_FAN_CURVE_VAR_NAME, &gLenovoO4mFanCurveGuid
+
+static BOOLEAN read_curve(EFI_RUNTIME_SERVICES *rt, O4MF_CONFIG *cfg) {
+  UINTN size = sizeof(*cfg);
+  UINT32 attrs = 0;
+  return rt->GetVariable(CURVE_VAR, &attrs, &size, cfg) == EFI_SUCCESS &&
+         attrs == CURVE_ATTRS && size == sizeof(*cfg) &&
+         O4mfValidateConfig(cfg) == O4MF_ERR_OK &&
+         (cfg->Flags & O4MF_FLAG_ENABLE) && cfg->ChEnable;
+}
+
+static BOOLEAN save_curve(EFI_RUNTIME_SERVICES *rt, const O4MF_CONFIG *cfg) {
+  O4MF_CONFIG check;
+  if (rt->SetVariable(CURVE_VAR, CURVE_ATTRS, sizeof(*cfg), (void *)cfg) != EFI_SUCCESS ||
+      !read_curve(rt, &check)) return FALSE;
+  for (UINTN i = 0; i < sizeof(check); i++)
+    if (((const uint8_t *)cfg)[i] != ((const uint8_t *)&check)[i]) return FALSE;
+  return TRUE;
+}
+
 static const char *save_and_apply(EFI_BOOT_SERVICES *bs, EFI_RUNTIME_SERVICES *rt,
                                   EC_CTX *ec, O4MF_CONFIG *cfg, UI_STATE *ui) {
-  cfg->Flags |= (O4MF_FLAG_ENABLE | O4MF_FLAG_LINEAR_INTERP);
-  cfg->Seq = (uint8_t)(cfg->Seq + 1u);
-  O4mfFinalizeCrc(cfg);
-  if (O4mfValidateConfig(cfg) != O4MF_ERR_OK) {
-    ui->status_kind = STATUS_ERR;
+  O4MF_CONFIG next = *cfg;
+  next.Flags |= O4MF_FLAG_ENABLE | O4MF_FLAG_LINEAR_INTERP;
+  next.Seq++;
+  O4mfFinalizeCrc(&next);
+  ui->status_kind = STATUS_ERR;
+  if (O4mfValidateConfig(&next) != O4MF_ERR_OK || !next.ChEnable)
     return "曲线参数校验未通过";
-  }
-  EFI_STATUS vst = rt->SetVariable(
-    LENOVO_O4M_FAN_CURVE_VAR_NAME, &gLenovoO4mFanCurveGuid,
-    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
-    sizeof(*cfg), cfg
-  );
-  if (ec->PatchedEc) {
-    if (o4mf_upload_commit(bs, ec, cfg)) {
-      ui->ec_active = TRUE;
-      ui->status_kind = STATUS_OK;
-      return "已保存并下发 EC 生效";
-    }
-    ui->status_kind = STATUS_ERR;
+  if (!ec->PatchedEc) return "离线预览，未保存";
+  if (!save_curve(rt, &next)) return "NVRAM 保存校验失败，未下发 EC";
+  *cfg = next;
+  if (!o4mf_upload_commit(bs, ec, cfg))
     return "已保存至 NVRAM（EC 提交失败）";
-  }
-  if (EFI_ERROR(vst)) {
-    ui->status_kind = STATUS_ERR;
-    return "NVRAM 保存失败";
-  }
-  ui->status_kind = STATUS_INFO;
-  return "已保存至 NVRAM（离线预览）";
+  ui->ec_active = TRUE;
+  ui->status_kind = STATUS_OK;
+  return "已保存并下发 EC 生效";
 }
 
 static const char *restore_factory(EFI_BOOT_SERVICES *bs, EFI_RUNTIME_SERVICES *rt,
                                    EC_CTX *ec, O4MF_CONFIG *cfg, UI_STATE *ui) {
-  /* Restore per-channel default curves AND clear ENABLE flag (keep LINEAR_INTERP) */
-  load_defaults(cfg);
-  cfg->Flags = O4MF_FLAG_HOLD_GLITCH | O4MF_FLAG_LINEAR_INTERP;
+  UINTN size = 0;
+  EFI_STATUS del = rt->SetVariable(CURVE_VAR, 0, 0, NULL);
+  ui->status_kind = STATUS_ERR;
+  if ((del != EFI_SUCCESS && del != EFI_NOT_FOUND) ||
+      rt->GetVariable(CURVE_VAR, NULL, &size, NULL) != EFI_NOT_FOUND)
+    return "NVRAM 清除失败，未恢复默认";
+
+  load_defaults(cfg);  /* Editable template only. Never COMMIT on restore. */
+  cfg->Flags &= ~O4MF_FLAG_ENABLE;
   O4mfFinalizeCrc(cfg);
-
-  /* Clear persisted NVRAM variable so reboot keeps stock EC control logic */
-  rt->SetVariable(LENOVO_O4M_FAN_CURVE_VAR_NAME, &gLenovoO4mFanCurveGuid, 0, 0, NULL);
-
-  if (ec->PatchedEc) {
-    uint8_t err = 0xFF, st = 0;
-    BOOLEAN ok = o4mf_cmd(bs, ec, O4MF_CMD_DISABLE, 0, 0, NULL, NULL, &err, &st) &&
-                 err == O4MF_ERR_OK;
-    if (ok) {
-      ui->ec_active = FALSE;
-      ui->ec_crit_active = FALSE;
-      ui->status_kind = STATUS_OK;
-      return "已恢复默认曲线与原厂控制逻辑";
-    }
-    ui->status_kind = STATUS_ERR;
-    return "已重置默认曲线并清除 NVRAM（EC 停用失败）";
-  }
-  ui->ec_active = FALSE;
-  ui->ec_crit_active = FALSE;
-  ui->status_kind = STATUS_INFO;
-  return "已重置默认曲线并清除 NVRAM（离线预览）";
+  ui->sel = 0;
+  if (!disable_ec(bs, ec)) return "已清除 NVRAM，EC 停用未确认";
+  ui->ec_active = ui->ec_crit_active = FALSE;
+  ui->status_kind = STATUS_OK;
+  return "已恢复原厂控制逻辑";
 }
 
+#endif
+#ifndef O4MF_DXE
 static int in_rect(int x, int y, int rx, int ry, int rw, int rh) {
   return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
@@ -1362,26 +1430,37 @@ static void adjust_crit(O4MF_CONFIG *cfg, const UI_STATE *ui, int delta) {
 /* -------------------------------------------------------------------------
  * UEFI entry point
  * ------------------------------------------------------------------------- */
-EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
+static EFI_STATUS run_editor(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
   (void)ImageHandle;
   EFI_BOOT_SERVICES *bs = SystemTable->BootServices;
   EFI_RUNTIME_SERVICES *rt = SystemTable->RuntimeServices;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
 
+  if (!SystemTable->ConIn || !SystemTable->ConIn->ReadKeyStroke) return EFI_UNSUPPORTED;
+#ifndef O4MF_EMBEDDED
   bs->SetWatchdogTimer(0, 0, 0, NULL);
   SystemTable->ConOut->EnableCursor(SystemTable->ConOut, FALSE);
 
+#endif
   EFI_STATUS st = bs->LocateProtocol(&gEfiGraphicsOutputProtocolGuid, NULL, (void **)&gop);
-  if (EFI_ERROR(st) || !gop || !gop->Mode || !gop->Mode->Info) return st;
+  if (EFI_ERROR(st) || !gop || !gop->Mode || !gop->Mode->Info || !gop->Blt) return EFI_UNSUPPORTED;
 
+#ifndef O4MF_EMBEDDED
   /* Switch out of low-res 4:3 firmware modes (e.g. 800x600 / 1024x768) for crisp
      1:1 native rendering; leave already-high-res official UEFI modes untouched. */
-  select_best_gop_mode(gop);
+  select_best_gop_mode(bs, gop);
 
+#endif
   int sw = (int)gop->Mode->Info->HorizontalResolution;
   int sh = (int)gop->Mode->Info->VerticalResolution;
   if (sw <= 0 || sh <= 0) return EFI_ERROR(st) ? st : (EFI_STATUS)0x8000000000000003ull;
 
+#ifdef O4MF_EMBEDDED
+  if (sw<640 || sh<480 || sw>8192 || sh>8192) return EFI_UNSUPPORTED;
+#endif
+#ifdef O4MF_DRAG
+  int ox,oy,dw,dh;
+#else
   /* Compute centered overlay placement (scale down only if screen < PANEL_W x PANEL_H) */
   int dw = PANEL_W, dh = PANEL_H;
   if (sw < dw || sh < dh) {
@@ -1392,23 +1471,32 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
   int ox = (sw - dw) / 2;
   int oy = (sh - dh) / 2;
 
+#endif
   size_t scr_bytes = (size_t)sw * (size_t)sh * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL);
   size_t ov_bytes  = (size_t)PANEL_W * (size_t)PANEL_H * sizeof(uint32_t);
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL *bg_buf = NULL, *comp_buf = NULL;
   uint32_t *ov_buf = NULL;
 
-  if (EFI_ERROR(bs->AllocatePool(EfiLoaderData, scr_bytes, (void **)&bg_buf)) || !bg_buf) return EFI_SUCCESS;
+  if (EFI_ERROR(bs->AllocatePool(EfiLoaderData, scr_bytes, (void **)&bg_buf)) || !bg_buf) return EFI_OUT_OF_RESOURCES;
   if (EFI_ERROR(bs->AllocatePool(EfiLoaderData, scr_bytes, (void **)&comp_buf)) || !comp_buf) {
-    bs->FreePool(bg_buf); return EFI_SUCCESS;
+    bs->FreePool(bg_buf); return EFI_OUT_OF_RESOURCES;
   }
   if (EFI_ERROR(bs->AllocatePool(EfiLoaderData, ov_bytes, (void **)&ov_buf)) || !ov_buf) {
-    bs->FreePool(comp_buf); bs->FreePool(bg_buf); return EFI_SUCCESS;
+    bs->FreePool(comp_buf); bs->FreePool(bg_buf); return EFI_OUT_OF_RESOURCES;
   }
 
   /* Capture underlying screen for true transparency + clean restore on exit */
   memset(bg_buf, 0, scr_bytes);
-  gop->Blt(gop, bg_buf, EfiBltVideoToBltBuffer, 0, 0, 0, 0, (UINTN)sw, (UINTN)sh, 0);
+  st = gop->Blt(gop, bg_buf, EfiBltVideoToBltBuffer, 0, 0, 0, 0, (UINTN)sw, (UINTN)sh, 0);
+  if (EFI_ERROR(st)) {
+    bs->FreePool(ov_buf); bs->FreePool(comp_buf); bs->FreePool(bg_buf);
+    return st;
+  }
 
+#ifdef O4MF_DRAG
+  pane=locate_pane(bg_buf,sw,sh);
+  pane_fit(pane,&ox,&oy,&dw,&dh);
+#endif
   uint8_t bg_luma = calc_bg_luma(bg_buf, sw, sh, ox, oy, dw, dh);
   UI_THEME theme;
   make_theme(&theme, (bg_luma >= 128) ? TRUE : FALSE);
@@ -1424,7 +1512,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     for (UINTN i = 0; i < hcnt && n_ptrs < 8; i++) {
       EFI_SIMPLE_POINTER_PROTOCOL *p = NULL;
       if (!EFI_ERROR(bs->HandleProtocol(hbuf[i], &gEfiSimplePointerProtocolGuid, (void **)&p)) && p) {
+#ifndef O4MF_EMBEDDED
         if (p->Reset) p->Reset(p, FALSE);
+#endif
+        if (!p->GetState) continue;
         ptrs[n_ptrs++] = p;
       }
     }
@@ -1433,9 +1524,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
   /* Load persisted curve (always enforce linear interpolation) */
   O4MF_CONFIG cfg;
-  UINTN var_sz = sizeof(cfg);
-  st = rt->GetVariable(LENOVO_O4M_FAN_CURVE_VAR_NAME, &gLenovoO4mFanCurveGuid, NULL, &var_sz, &cfg);
-  if (EFI_ERROR(st) || var_sz != sizeof(cfg) || O4mfValidateConfig(&cfg) != O4MF_ERR_OK) {
+  if (!read_curve(rt, &cfg) || cfg.ChEnable != 7) {
     load_defaults(&cfg);
   }
   cfg.Flags |= O4MF_FLAG_LINEAR_INTERP;
@@ -1447,14 +1536,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
   memset(&ui, 0, sizeof(ui));
   ui.sel = 1;
   ui.ec_filt_temp = 0xFFu;
-  ui.scr_w = (uint16_t)sw;
-  ui.scr_h = (uint16_t)sh;
 
-  if (discover_it8638_pmc2(&ec)) {
-    uint8_t ack = 0;
-    if (pmc2_rd(bs, &ec, O4MF_MB_ACK_SEQ, &ack)) ec.Seq = ack;
-    o4mf_ping(bs, &ec);
-  }
+  connect_ec(bs, &ec);
   ui.ec_connected = ec.PatchedEc;
   if (ec.PatchedEc) {
     ec_poll_status(bs, &ec, &ui);
@@ -1465,7 +1548,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     ui.msg = "预览模式（未检测到 O4MF EC 补丁）";
   }
 
+#ifdef O4MF_EMBEDDED
+  int mx = ox+dw/2, my = oy+dh/2;
+  int active_ptr = -1;
+#else
   int mx = sw / 2, my = sh / 2;
+#endif
   int has_mouse = (n_ptrs > 0);
   BOOLEAN prev_lb = FALSE, dragging = FALSE;
   BOOLEAN dirty = TRUE;
@@ -1533,8 +1621,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     int32_t dx_sum = 0, dy_sum = 0;
     BOOLEAN lb = prev_lb, any_evt = FALSE;
     for (UINTN i = 0; i < n_ptrs; i++) {
+#ifdef O4MF_EMBEDDED
+      if (active_ptr >= 0 && (int)i != active_ptr) continue;
+#endif
       EFI_SIMPLE_POINTER_STATE ps;
       if (ptrs[i]->GetState(ptrs[i], &ps) == EFI_SUCCESS) {
+#ifdef O4MF_EMBEDDED
+        if (active_ptr < 0) {
+          if (!ps.RelativeMovementX && !ps.RelativeMovementY && !ps.LeftButton) continue;
+          active_ptr = (int)i;
+        }
+#endif
         any_evt = TRUE;
         int64_t rx = (ptrs[i]->Mode && ptrs[i]->Mode->ResolutionX) ? (int64_t)ptrs[i]->Mode->ResolutionX : 8;
         int64_t ry = (ptrs[i]->Mode && ptrs[i]->Mode->ResolutionY) ? (int64_t)ptrs[i]->Mode->ResolutionY : 8;
@@ -1561,8 +1658,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
       }
 
       /* Map screen pointer coordinates to logical overlay coordinates */
-      int lx = ((mx - ox) * PANEL_W) / (dw > 0 ? dw : 1);
-      int ly = ((my - oy) * PANEL_H) / (dh > 0 ? dh : 1);
+      /* Match the bilinear sample positions and round to the nearest pixel. */
+      int lx = ((mx - ox) * (PANEL_W - 1) + (dw - 1)/2) / (dw > 1 ? dw - 1 : 1);
+      int ly = ((my - oy) * (PANEL_H - 1) + (dh - 1)/2) / (dh > 1 ? dh - 1 : 1);
 
       BOOLEAN pressed = (lb && !prev_lb);
       BOOLEAN released = (!lb && prev_lb);
@@ -1572,6 +1670,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         static const int ch_x[3] = { 24, 166, 298 };
         static const int ch_w[3] = { 132, 122, 132 };
 
+#ifdef O4MF_DRAG
+        if (my < pane.y && mx >= pane.x && mx < pane.x+pane.w/7) {
+          running = FALSE;
+          continue;
+        }
+#endif
         if (in_rect(lx, ly, EXIT_X, HDR_Y + 2, EXIT_W, 30)) {
           running = FALSE;
         } else if (in_rect(lx, ly, SAVE_X, ACT_Y, SAVE_W, ACT_H)) {
@@ -1639,7 +1743,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         }
       }
 
-      if (dragging && lb) {
+      if (dragging && lb && !pressed && (dx_sum || dy_sum)) {
         int nt = TEMP_MIN_C + ((lx - GX) * (TEMP_MAX_C - TEMP_MIN_C) + GW / 2) / GW;
         int nd = 100 - ((ly - GY) * 100 + GH / 2) / GH;
         if (nt < TEMP_MIN_C) nt = TEMP_MIN_C;
@@ -1677,18 +1781,28 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     }
   }
 
-  /* Restore untouched original framebuffer, free buffers, and reboot.
-     Use EfiResetWarm first so EC standby RAM keeps the just-applied curve! */
+  /* Return the unmodified framebuffer to Setup. */
   gop->Blt(gop, bg_buf, EfiBltBufferToVideo, 0, 0, 0, 0, (UINTN)sw, (UINTN)sh, 0);
 
   bs->FreePool(ov_buf);
   bs->FreePool(comp_buf);
   bs->FreePool(bg_buf);
 
+#ifndef O4MF_EMBEDDED
   if (rt && rt->ResetSystem) {
     rt->ResetSystem(EfiResetWarm, EFI_SUCCESS, 0, NULL);
     bs->Stall(1000000);
     rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
   }
+#endif
   return EFI_SUCCESS;
 }
+
+#endif
+#if defined(O4MF_DXE) || defined(O4MF_EMBEDDED)
+#include "o4mf_dxe.h"
+#else
+EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
+  return run_editor(image, st);
+}
+#endif
